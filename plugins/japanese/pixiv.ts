@@ -227,7 +227,7 @@ class Pixiv implements Plugin.PluginBase {
   name = 'Pixiv';
   icon = 'src/ja/pixiv/logo.png';
   site = 'https://www.pixiv.net';
-  version = '1.2.0';
+  version = '1.2.1';
   imageRequestInit: Plugin.ImageRequestInit = {
     headers: {
       Referer: 'https://www.pixiv.net/',
@@ -331,14 +331,20 @@ class Pixiv implements Plugin.PluginBase {
       const entry = entries[i];
       if (!entry.id || entry.xRestrict === 1) continue;
       if (entry.series_id) {
+        // Masked entries (e.g. R-18G hidden by account settings)
+        // arrive with no title at all; skip them so they do not
+        // render as blank rows.
+        const name = entry.series_title || entry.title;
+        if (!name) continue;
         novels.push({
-          name: (entry.series_title || entry.title) + '',
+          name,
           path: '/novel/series/' + entry.series_id,
           cover: entry.url || defaultCover,
         });
       } else {
+        if (!entry.title) continue;
         novels.push({
-          name: entry.title + '',
+          name: entry.title,
           path: '/novel/show.php?id=' + entry.id,
           cover: entry.url || defaultCover,
         });
