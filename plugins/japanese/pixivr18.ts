@@ -227,7 +227,7 @@ class PixivR18 implements Plugin.PluginBase {
   name = 'Pixiv R-18';
   icon = 'src/ja/pixiv/logo.png';
   site = 'https://www.pixiv.net';
-  version = '1.0.1';
+  version = '1.0.2';
   imageRequestInit: Plugin.ImageRequestInit = {
     headers: {
       Referer: 'https://www.pixiv.net/',
@@ -312,6 +312,23 @@ class PixivR18 implements Plugin.PluginBase {
     // Ranking API only serves p=1-2. No R-18 rookie board exists,
     // so the Latest tab reuses the selected R-18 board.
     const mode = filters.mode.value;
+    if (page === 2) {
+      // Episodes collapse to their series path, so page 2 can
+      // repeat series page 1 already served. The app renders rows
+      // by path; a repeated path corrupts the list (rows that were
+      // already shown go blank), so drop anything page 1 had.
+      const first = await this.rankingNovels(mode, 1);
+      const seenPaths = new Set(first.map(n => n.path));
+      const second = await this.rankingNovels(mode, 2);
+      return second.filter(n => !seenPaths.has(n.path));
+    }
+    return this.rankingNovels(mode, page);
+  }
+
+  private async rankingNovels(
+    mode: string,
+    page: number,
+  ): Promise<Plugin.NovelItem[]> {
     const allowR18 = true;
     const json = (await this.getJson(
       API +
@@ -360,6 +377,28 @@ class PixivR18 implements Plugin.PluginBase {
     pageNo: number,
   ): Promise<Plugin.NovelItem[]> {
     const page = Math.max(1, pageNo || 1);
+    // Same cross-page duplication as search: an episode on a
+    // later page can belong to a series an earlier page already
+    // listed. Return only paths no earlier page produced.
+    const seen = new Set<string>();
+    const upto = Math.min(page, 6);
+    let result: Plugin.NovelItem[] = [];
+    for (let p = 1; p <= upto; p++) {
+      const items = await this.genrePage(genre, p);
+      if (p < page) {
+        items.forEach(n => seen.add(n.path));
+      } else {
+        result = items.filter(n => !seen.has(n.path));
+      }
+    }
+    if (page > upto) result = await this.genrePage(genre, page);
+    return result;
+  }
+
+  private async genrePage(
+    genre: string,
+    page: number,
+  ): Promise<Plugin.NovelItem[]> {
     const json = (await this.getJson(
       API + '/genre/novel/' + genre + '?p=' + page + '&' + LANG,
     )) as {
@@ -522,38 +561,54 @@ class PixivR18 implements Plugin.PluginBase {
     pageNo: number,
   ): Promise<Plugin.NovelItem[]> {
     const page = Math.max(1, pageNo || 1);
-    const json = (await this.getJson(
-      API +
-        '/search/novels/' +
-        encodeURIComponent(searchTerm) +
-        '?word=' +
-        encodeURIComponent(searchTerm) +
-        '&order=date_d&mode=r18&p=' +
-        page +
-        '&s_mode=s_tag&' +
-        LANG,
-    )) as { body?: { novel?: { data?: SearchEntry[] } } } | null;
-    const entries =
-      (json && json.body && json.body.novel && json.body.novel.data) || [];
-    const novels: Plugin.NovelItem[] = [];
-    for (let i = 0; i < entries.length; i++) {
-      const entry = entries[i];
-      if (!entry.id) continue;
-      if (entry.seriesId) {
-        novels.push({
-          name: entry.seriesTitle || entry.title || entry.id,
-          path: '/novel/series/' + entry.seriesId,
-          cover: defaultCover,
-        });
-      } else {
-        novels.push({
-          name: entry.title || entry.id,
-          path: '/novel/show.php?id=' + entry.id,
-          cover: defaultCover,
-        });
+    const PAGE_SIZE = 20;
+    const seen = new Set<string>();
+    const all: Plugin.NovelItem[] = [];
+    // Search pages overlap once episodes are collapsed to their
+    // series: the same series path appears on several pages (in a
+    // sample query, 4 of page 2's series were already on page 1).
+    // The app renders rows by path, and a repeated path corrupts
+    // the list — rows that were already shown go blank. Build the
+    // de-duplicated sequence from page 1 and slice out the page
+    // the app asked for, so no path is ever served twice.
+    let p = 1;
+    while (all.length < page * PAGE_SIZE && p <= 12) {
+      const json = (await this.getJson(
+        API +
+          '/search/novels/' +
+          encodeURIComponent(searchTerm) +
+          '?word=' +
+          encodeURIComponent(searchTerm) +
+          '&order=date_d&mode=r18&p=' +
+          p +
+          '&s_mode=s_tag&' +
+          LANG,
+      )) as { body?: { novel?: { data?: SearchEntry[] } } } | null;
+      const entries =
+        (json && json.body && json.body.novel && json.body.novel.data) || [];
+      if (!entries.length) break;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (!entry.id) continue;
+        const item: Plugin.NovelItem = entry.seriesId
+          ? {
+              name: entry.seriesTitle || entry.title || entry.id,
+              path: '/novel/series/' + entry.seriesId,
+              cover: defaultCover,
+            }
+          : {
+              name: entry.title || entry.id,
+              path: '/novel/show.php?id=' + entry.id,
+              cover: defaultCover,
+            };
+        if (seen.has(item.path)) continue;
+        seen.add(item.path);
+        all.push(item);
       }
+      if (entries.length < 30) break;
+      p++;
     }
-    return dedupeByPath(novels);
+    return all.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   }
 
   resolveUrl(path: string): string {
