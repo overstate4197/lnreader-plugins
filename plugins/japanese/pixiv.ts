@@ -16,6 +16,21 @@ type RankEntry = {
   xRestrict?: number;
 };
 
+type GenreThumb = {
+  id?: string;
+  title?: string;
+  seriesId?: string | null;
+  seriesTitle?: string | null;
+  cover?: {
+    urls?: {
+      '240x480'?: string;
+      '480x960'?: string;
+      original?: string;
+    };
+  };
+  xRestrict?: number;
+};
+
 type SearchEntry = {
   id?: string;
   title?: string;
@@ -212,7 +227,7 @@ class Pixiv implements Plugin.PluginBase {
   name = 'Pixiv';
   icon = 'src/ja/pixiv/logo.png';
   site = 'https://www.pixiv.net';
-  version = '1.0.4';
+  version = '1.1.0';
   imageRequestInit: Plugin.ImageRequestInit = {
     headers: {
       Referer: 'https://www.pixiv.net/',
@@ -288,9 +303,15 @@ class Pixiv implements Plugin.PluginBase {
       filters,
     }: Plugin.PopularNovelsOptions<typeof this.filters>,
   ): Promise<Plugin.NovelItem[]> {
+    // A selected genre browses that genre's popular list instead of
+    // the ranking boards (the genre endpoint is session-aware: it
+    // serves R-18 entries only when the account may see them).
+    const genre = filters.genre.value;
+    if (genre) return this.genreNovels(genre, pageNo);
     const page = Math.max(1, Math.min(pageNo || 1, 2));
     // Ranking API only serves p=1-2. Latest reuses the rookie board.
     const mode = showLatestNovels ? 'rookie' : filters.mode.value;
+    const allowR18 = mode.endsWith('_r18');
     const json = (await this.getJson(
       API +
         '/ranking/novel?mode=' +
@@ -309,7 +330,7 @@ class Pixiv implements Plugin.PluginBase {
     const novels: Plugin.NovelItem[] = [];
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
-      if (!entry.id || entry.xRestrict === 1) continue;
+      if (!entry.id || (entry.xRestrict === 1 && !allowR18)) continue;
       if (entry.series_id) {
         novels.push({
           name: (entry.series_title || entry.title) + '',
@@ -324,6 +345,46 @@ class Pixiv implements Plugin.PluginBase {
         });
       }
     }
+    return dedupeByPath(novels);
+  }
+
+  private async genreNovels(
+    genre: string,
+    pageNo: number,
+  ): Promise<Plugin.NovelItem[]> {
+    const page = Math.max(1, pageNo || 1);
+    const json = (await this.getJson(
+      API + '/genre/novel/' + genre + '?p=' + page + '&' + LANG,
+    )) as {
+      body?: {
+        thumbnails?: {
+          novel?: GenreThumb[];
+          novelSeries?: GenreThumb[];
+        };
+      };
+    } | null;
+    const thumbs = (json && json.body && json.body.thumbnails) || {};
+    const novels: Plugin.NovelItem[] = [];
+    const pushEntry = (entry: GenreThumb) => {
+      const urls = (entry.cover && entry.cover.urls) || {};
+      const cover =
+        urls['240x480'] || urls['480x960'] || urls.original || defaultCover;
+      if (entry.seriesId) {
+        novels.push({
+          name: entry.seriesTitle || entry.title || '' + entry.seriesId,
+          path: '/novel/series/' + entry.seriesId,
+          cover,
+        });
+      } else if (entry.id) {
+        novels.push({
+          name: entry.title || entry.id,
+          path: '/novel/show.php?id=' + entry.id,
+          cover,
+        });
+      }
+    };
+    (thumbs.novelSeries || []).forEach(pushEntry);
+    (thumbs.novel || []).forEach(pushEntry);
     return dedupeByPath(novels);
   }
 
@@ -516,6 +577,33 @@ class Pixiv implements Plugin.PluginBase {
         { label: 'Weekly AI', value: 'weekly_ai' },
         { label: 'Male', value: 'male' },
         { label: 'Female', value: 'female' },
+        { label: 'Daily R-18', value: 'daily_r18' },
+        { label: 'Weekly R-18', value: 'weekly_r18' },
+      ],
+    },
+    genre: {
+      type: FilterTypes.Picker,
+      label: 'Genre',
+      value: '',
+      options: [
+        { label: '指定なし', value: '' },
+        { label: '恋愛', value: 'romance' },
+        { label: '異世界ファンタジー', value: 'isekai_fantasy' },
+        { label: '現代ファンタジー', value: 'contemporary_fantasy' },
+        { label: 'ミステリー', value: 'mystery' },
+        { label: 'ホラー', value: 'horror' },
+        { label: 'SF', value: 'sci-fi' },
+        { label: '文学', value: 'literature' },
+        { label: 'ヒューマンドラマ', value: 'drama' },
+        { label: '歴史・時代', value: 'historical_pieces' },
+        { label: 'BL', value: 'bl' },
+        { label: '百合', value: 'yuri' },
+        { label: '子供向け', value: 'for_kids' },
+        { label: '詩', value: 'poetry' },
+        { label: 'エッセイ・ノンフィクション', value: 'non-fiction' },
+        { label: 'シナリオ・台本', value: 'screenplays' },
+        { label: '評論・感想', value: 'reviews' },
+        { label: 'その他', value: 'other' },
       ],
     },
   } satisfies Filters;
