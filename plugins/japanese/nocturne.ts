@@ -56,7 +56,7 @@ class Nocturne implements Plugin.PluginBase {
   icon = 'src/jp/nocturne/logo.png';
   site = 'https://noc.syosetu.com/';
   novelPrefix = 'https://novel18.syosetu.com';
-  version = '1.1.0';
+  version = '1.2.0';
 
   private normalizeNcode(ncode: string): string {
     return ncode.toLowerCase();
@@ -115,6 +115,14 @@ class Nocturne implements Plugin.PluginBase {
         }
       }
       if (type) params += '&type=' + type;
+    }
+
+    const keyword = filters.keyword.value.trim();
+    if (keyword) {
+      // word= carries the term; keyword=1 restricts its match
+      // target to the novel's keyword field only. Space-separated
+      // terms are AND-matched by the API.
+      params += '&word=' + encodeURIComponent(keyword) + '&keyword=1';
     }
 
     const rows = await this.queryNovelApi(params);
@@ -366,6 +374,11 @@ class Nocturne implements Plugin.PluginBase {
   }
 
   filters = {
+    keyword: {
+      type: FilterTypes.TextInput,
+      label: 'キーワード',
+      value: '',
+    },
     ranking: {
       type: FilterTypes.Picker,
       label: 'Ranked by',
