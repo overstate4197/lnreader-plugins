@@ -227,7 +227,7 @@ class Pixiv implements Plugin.PluginBase {
   name = 'Pixiv';
   icon = 'src/ja/pixiv/logo.png';
   site = 'https://www.pixiv.net';
-  version = '1.1.0';
+  version = '1.2.0';
   imageRequestInit: Plugin.ImageRequestInit = {
     headers: {
       Referer: 'https://www.pixiv.net/',
@@ -311,7 +311,6 @@ class Pixiv implements Plugin.PluginBase {
     const page = Math.max(1, Math.min(pageNo || 1, 2));
     // Ranking API only serves p=1-2. Latest reuses the rookie board.
     const mode = showLatestNovels ? 'rookie' : filters.mode.value;
-    const allowR18 = mode.endsWith('_r18');
     const json = (await this.getJson(
       API +
         '/ranking/novel?mode=' +
@@ -330,7 +329,7 @@ class Pixiv implements Plugin.PluginBase {
     const novels: Plugin.NovelItem[] = [];
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
-      if (!entry.id || (entry.xRestrict === 1 && !allowR18)) continue;
+      if (!entry.id || entry.xRestrict === 1) continue;
       if (entry.series_id) {
         novels.push({
           name: (entry.series_title || entry.title) + '',
@@ -366,6 +365,8 @@ class Pixiv implements Plugin.PluginBase {
     const thumbs = (json && json.body && json.body.thumbnails) || {};
     const novels: Plugin.NovelItem[] = [];
     const pushEntry = (entry: GenreThumb) => {
+      // General source: R-18 entries belong to the Pixiv R-18 plugin.
+      if (entry.xRestrict === 1) return;
       const urls = (entry.cover && entry.cover.urls) || {};
       const cover =
         urls['240x480'] || urls['480x960'] || urls.original || defaultCover;
@@ -577,8 +578,6 @@ class Pixiv implements Plugin.PluginBase {
         { label: 'Weekly AI', value: 'weekly_ai' },
         { label: 'Male', value: 'male' },
         { label: 'Female', value: 'female' },
-        { label: 'Daily R-18', value: 'daily_r18' },
-        { label: 'Weekly R-18', value: 'weekly_r18' },
       ],
     },
     genre: {
