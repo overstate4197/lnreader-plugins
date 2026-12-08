@@ -227,7 +227,7 @@ class PixivR18 implements Plugin.PluginBase {
   name = 'Pixiv R-18';
   icon = 'src/ja/pixiv/logo.png';
   site = 'https://www.pixiv.net';
-  version = '1.0.2';
+  version = '1.0.3';
   imageRequestInit: Plugin.ImageRequestInit = {
     headers: {
       Referer: 'https://www.pixiv.net/',
@@ -490,7 +490,21 @@ class PixivR18 implements Plugin.PluginBase {
       const seriesId = this.seriesIdFromPath(novelPath);
       const path = '/novel/series/' + seriesId;
       const { chapters, info } = await this.seriesChapters(seriesId);
-      const tags: string[] = [];
+      // The series endpoint carries no tags; borrow them from the
+      // first episode so the details screen can show them.
+      let tags: string[] = [];
+      const firstId = chapters.length
+        ? this.novelIdFromPath(chapters[0].path)
+        : '';
+      if (firstId) {
+        const firstJson = (await this.getJson(
+          API + '/novel/' + firstId + '?' + LANG,
+        )) as { body?: NovelBody } | null;
+        const firstBody = (firstJson && firstJson.body) || null;
+        if (firstBody && firstBody.tags && firstBody.tags.tags) {
+          tags = firstBody.tags.tags.map(t => t.tag || '').filter(t => t);
+        }
+      }
       const novel: Plugin.SourceNovel = {
         path,
         name: (info && info.title) || seriesId,
@@ -499,7 +513,7 @@ class PixivR18 implements Plugin.PluginBase {
           (info && info.cover && info.cover.urls && info.cover.urls.original) ||
           defaultCover,
         summary: (info && info.caption) || '',
-        genres: tags.join(','),
+        genres: tags.length ? tags.join(',') : undefined,
         status:
           info && info.isConcluded
             ? NovelStatus.Completed
