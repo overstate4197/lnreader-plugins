@@ -600,7 +600,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.3.0';
+  version = '1.4.0';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -685,7 +685,9 @@ class Bunkobon implements Plugin.PluginBase {
       const novels: Plugin.NovelItem[] = [];
       for (const entry of entries) {
         if (!entry.series_id) continue;
-        const lang = entry.lang || 'en';
+        // The user reads the Japanese editions only.
+        if (entry.lang && entry.lang !== 'jp') continue;
+        const lang = entry.lang || 'jp';
         const key = entry.series_id + '/' + lang;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -713,8 +715,10 @@ class Bunkobon implements Plugin.PluginBase {
     searchTerm: string,
     pageNo: number,
   ): Promise<Plugin.NovelItem[]> {
+    // Search cannot receive the browse filters, and the user reads
+    // the Japanese editions only, so search is scoped to cat=jp.
     return this.catalogNovels(
-      'q=' + encodeURIComponent(searchTerm),
+      'cat=jp&q=' + encodeURIComponent(searchTerm),
       pageNo,
     );
   }
@@ -995,7 +999,7 @@ class Bunkobon implements Plugin.PluginBase {
     category: {
       type: FilterTypes.Picker,
       label: 'Category',
-      value: 'all',
+      value: 'jp',
       options: [
         { label: 'All', value: 'all' },
         { label: 'Official EN', value: 'en' },
