@@ -600,7 +600,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.5.0';
+  version = '1.6.0';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -636,6 +636,38 @@ class Bunkobon implements Plugin.PluginBase {
     };
   }
 
+  /**
+   * The catalog carries only the English display title. For a
+   * Japanese edition the real Japanese title (title_orig) comes
+   * from the series API; it is cached in plugin storage so each
+   * series costs one extra request, once.
+   */
+  private async seriesDisplayName(
+    seriesId: number,
+    lang: string,
+    fallback: string,
+  ): Promise<string> {
+    if (lang !== 'jp') return fallback;
+    const key = 'bk-title-' + seriesId;
+    try {
+      const cached = storage.get<string>(key);
+      if (cached) return cached;
+    } catch {
+      // fall through to the API
+    }
+    const data = (await this.getJson(
+      API + '/series?id=' + seriesId + '&lang=jp',
+    )) as SeriesResponse | null;
+    if (!data) return fallback;
+    const name = data.title_orig || data.title || fallback;
+    try {
+      storage.set(key, name);
+    } catch {
+      // cache is best-effort
+    }
+    return name;
+  }
+
   private async catalogNovels(
     params: string,
     pageNo: number,
@@ -649,27 +681,20 @@ class Bunkobon implements Plugin.PluginBase {
         offset +
         (params ? '&' + params : ''),
     )) as CatalogResponse | null;
-    const novels: Plugin.NovelItem[] = [];
-    for (const item of (json && json.items) || []) {
-      if (!item.ranobedbId) continue;
-      const itemLang = item.lang || item.cat || 'en';
-      let name = item.title || String(item.ranobedbId);
-      // The catalog carries only the English display title, but a
-      // Japanese edition's path slug is its Japanese title.
-      if (itemLang === 'jp' && item.path) {
-        const slug =
-          item.path.split('/').filter(Boolean).pop() || '';
-        let decoded = slug;
-        try {
-          decoded = decodeURIComponent(slug);
-        } catch {
-          decoded = slug;
-        }
-        if (/[^\x00-\x7F]/.test(decoded)) name = decoded;
-      }
-      novels.push(this.seriesItem(item.ranobedbId, itemLang, name));
-    }
-    return novels;
+    const items = ((json && json.items) || []).filter(
+      item => item.ranobedbId,
+    );
+    return Promise.all(
+      items.map(async item => {
+        const itemLang = item.lang || item.cat || 'en';
+        const name = await this.seriesDisplayName(
+          item.ranobedbId as number,
+          itemLang,
+          item.title || String(item.ranobedbId),
+        );
+        return this.seriesItem(item.ranobedbId as number, itemLang, name);
+      }),
+    );
   }
 
   async popularNovels(
@@ -691,7 +716,7 @@ class Bunkobon implements Plugin.PluginBase {
           (b.uploaded_at || '').localeCompare(a.uploaded_at || ''),
         );
       const seen = new Set<string>();
-      const novels: Plugin.NovelItem[] = [];
+      const picked: { id: number; lang: string; title: string }[] = [];
       for (const entry of entries) {
         if (!entry.series_id) continue;
         // The user reads the Japanese editions only.
@@ -700,15 +725,21 @@ class Bunkobon implements Plugin.PluginBase {
         const key = entry.series_id + '/' + lang;
         if (seen.has(key)) continue;
         seen.add(key);
-        novels.push(
-          this.seriesItem(
-            entry.series_id,
-            lang,
-            entry.title || String(entry.series_id),
-          ),
-        );
+        picked.push({
+          id: entry.series_id,
+          lang,
+          title: entry.title || String(entry.series_id),
+        });
       }
-      return novels;
+      return Promise.all(
+        picked.map(async entry =>
+          this.seriesItem(
+            entry.id,
+            entry.lang,
+            await this.seriesDisplayName(entry.id, entry.lang, entry.title),
+          ),
+        ),
+      );
     }
     const params: string[] = [];
     const cat = filters.category.value;
