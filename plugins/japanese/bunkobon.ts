@@ -600,7 +600,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.6.0';
+  version = '1.6.1';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -781,12 +781,24 @@ class Bunkobon implements Plugin.PluginBase {
         ? book.title_orig || book.title || ''
         : book.title || book.title_orig || '';
     for (const base of [seriesTitle, seriesTitleOrig]) {
-      if (base && title.indexOf(base) === 0) {
+      if (!base) continue;
+      if (title === base) {
+        // The book is titled exactly like the series (usually
+        // volume 1 of a numbered series).
+        if (book.sort_order) return 'Vol. ' + book.sort_order;
+        continue;
+      }
+      if (title.indexOf(base) === 0) {
         const rest = title
           .slice(base.length)
           .replace(/^[\s,:\-–—]+/, '')
           .trim();
-        if (rest) return /^\d+$/.test(rest) ? 'Vol. ' + rest : rest;
+        if (!rest) continue;
+        // A bare volume marker like "(2)" or "（2）" is not a
+        // subtitle; present it as a volume number.
+        const volOnly = /^[(（]?(\d+)[)）]?$/.exec(rest);
+        if (volOnly) return 'Vol. ' + volOnly[1];
+        return /^\d+$/.test(rest) ? 'Vol. ' + rest : rest;
       }
     }
     return title || 'Vol. ' + (book.sort_order || '');
