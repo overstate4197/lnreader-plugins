@@ -600,7 +600,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.2.0';
+  version = '1.3.0';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -744,7 +744,7 @@ class Bunkobon implements Plugin.PluginBase {
     return title || 'Vol. ' + (book.sort_order || '');
   }
 
-  /** Series view: volumes as chapters, read volumes expand to sections. */
+  /** Series view: one chapter per volume. */
   private async parseSeriesNovel(
     novelPath: string,
     segments: string[],
@@ -788,41 +788,12 @@ class Bunkobon implements Plugin.PluginBase {
     const books = (data.books || [])
       .slice()
       .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
-    // A volume whose EPUB has been opened once has its section
-    // titles in plugin storage; those volumes expand into their
-    // table-of-contents sections. Unopened volumes stay a single
-    // whole-volume chapter (opening one teaches the plugin its TOC).
-    const chapters: Plugin.ChapterItem[] = [];
-    let number = 0;
-    for (const book of books) {
-      if (!book.id) continue;
-      const label = this.chapterName(book, seriesTitle, seriesTitleOrig);
-      let titles: string[] | undefined;
-      try {
-        titles = storage.get<string[]>(
-          this.sectionStorageKey(String(book.id), lang),
-        );
-      } catch {
-        titles = undefined;
-      }
-      if (titles && titles.length) {
-        titles.forEach((title, i) => {
-          chapters.push({
-            name: label + ' – ' + title,
-            path: '/book/' + book.id + '/' + lang + '/' + i,
-            releaseTime: this.formatDate(book.c_release_date),
-            chapterNumber: ++number,
-          });
-        });
-      } else {
-        chapters.push({
-          name: label,
-          path: '/book/' + book.id + '/' + lang,
-          releaseTime: this.formatDate(book.c_release_date),
-          chapterNumber: ++number,
-        });
-      }
-    }
+    const chapters: Plugin.ChapterItem[] = books.map((book, i) => ({
+      name: this.chapterName(book, seriesTitle, seriesTitleOrig),
+      path: '/book/' + book.id + '/' + lang,
+      releaseTime: this.formatDate(book.c_release_date),
+      chapterNumber: book.sort_order || i + 1,
+    }));
 
     return {
       path: '/series/' + seriesId + '/' + lang,
