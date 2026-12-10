@@ -600,7 +600,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.6.4';
+  version = '1.6.5';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -668,27 +668,28 @@ class Bunkobon implements Plugin.PluginBase {
     return name;
   }
 
-  private async catalogNovels(
+  private async catalogItems(
     params: string,
-    pageNo: number,
-  ): Promise<Plugin.NovelItem[]> {
-    const offset = (Math.max(1, pageNo) - 1) * PAGE_SIZE;
+    limit: number,
+    offset: number,
+  ): Promise<{ items: CatalogItem[]; total?: number }> {
     const json = (await this.getJson(
       API +
         '/catalog?limit=' +
-        PAGE_SIZE +
+        limit +
         '&offset=' +
         offset +
         (params ? '&' + params : ''),
     )) as CatalogResponse | null;
-    const seen = new Set<string>();
-    const items = ((json && json.items) || []).filter(item => {
-      if (!item.ranobedbId) return false;
-      const key = item.ranobedbId + '/' + (item.lang || item.cat || 'en');
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+    return {
+      items: (json && json.items) || [],
+      total: json ? json.total : undefined,
+    };
+  }
+
+  private async toNovelItems(
+    items: CatalogItem[],
+  ): Promise<Plugin.NovelItem[]> {
     return Promise.all(
       items.map(async item => {
         const itemLang = item.lang || item.cat || 'en';
@@ -700,6 +701,77 @@ class Bunkobon implements Plugin.PluginBase {
         return this.seriesItem(item.ranobedbId as number, itemLang, name);
       }),
     );
+  }
+
+  /**
+   * Browse paging state per filter combination. The catalog does
+   * not page reliably by offset (search ignores it entirely, and
+   * filtered listings can repeat earlier pages), and LNReader's
+   * list corrupts into blank rows when the same path is served
+   * twice. So remember every served series and keep fetching
+   * further offsets until the page is full of new items.
+   */
+  private browseState = new Map<
+    string,
+    {
+      seen: Set<string>;
+      pending: CatalogItem[];
+      nextOffset: number;
+      done: boolean;
+    }
+  >();
+
+  private async browseNovels(
+    params: string,
+    pageNo: number,
+  ): Promise<Plugin.NovelItem[]> {
+    let state = this.browseState.get(params);
+    if (pageNo === 1 || !state) {
+      state = {
+        seen: new Set<string>(),
+        pending: [],
+        nextOffset: 0,
+        done: false,
+      };
+      if (this.browseState.size > 20) this.browseState.clear();
+      this.browseState.set(params, state);
+    }
+    const picked: CatalogItem[] = [];
+    while (picked.length < PAGE_SIZE) {
+      if (state.pending.length) {
+        picked.push(state.pending.shift() as CatalogItem);
+        continue;
+      }
+      if (state.done) break;
+      const { items: batch } = await this.catalogItems(
+        params,
+        PAGE_SIZE,
+        state.nextOffset,
+      );
+      if (!batch.length) {
+        state.done = true;
+        break;
+      }
+      state.nextOffset += batch.length;
+      let added = 0;
+      for (const item of batch) {
+        if (!item.ranobedbId) continue;
+        const key =
+          item.ranobedbId + '/' + (item.lang || item.cat || 'en');
+        if (state.seen.has(key)) continue;
+        state.seen.add(key);
+        state.pending.push(item);
+        added++;
+      }
+      if (batch.length < PAGE_SIZE) state.done = true;
+      // A whole batch of repeats means the catalog is looping
+      // (offset ignored); further pages would only repeat more.
+      if (!added) {
+        state.done = true;
+        break;
+      }
+    }
+    return this.toNovelItems(picked);
   }
 
   async popularNovels(
@@ -753,7 +825,7 @@ class Bunkobon implements Plugin.PluginBase {
     if (sort && sort !== 'popular') params.push('sort=' + sort);
     const genre = filters.genre.value;
     if (genre) params.push('genre=' + encodeURIComponent(genre));
-    return this.catalogNovels(params.join('&'), pageNo);
+    return this.browseNovels(params.join('&'), pageNo);
   }
 
   private searchItemsCache = new Map<string, CatalogItem[]>();
@@ -774,14 +846,11 @@ class Bunkobon implements Plugin.PluginBase {
       items = [];
       const seen = new Set<string>();
       for (let offset = 0; offset < 800; offset += 80) {
-        const json = (await this.getJson(
-          API +
-            '/catalog?limit=80&offset=' +
-            offset +
-            '&cat=jp&q=' +
-            encodeURIComponent(searchTerm),
-        )) as CatalogResponse | null;
-        const batch = (json && json.items) || [];
+        const { items: batch, total } = await this.catalogItems(
+          'cat=jp&q=' + encodeURIComponent(searchTerm),
+          80,
+          offset,
+        );
         let added = 0;
         for (const item of batch) {
           if (!item.ranobedbId) continue;
@@ -793,25 +862,13 @@ class Bunkobon implements Plugin.PluginBase {
           added++;
         }
         if (!batch.length || !added) break;
-        if (json && json.total !== undefined && items.length >= json.total)
-          break;
+        if (total !== undefined && items.length >= total) break;
       }
       if (this.searchItemsCache.size > 20) this.searchItemsCache.clear();
       this.searchItemsCache.set(searchTerm, items);
     }
     const start = (Math.max(1, pageNo) - 1) * PAGE_SIZE;
-    const slice = items.slice(start, start + PAGE_SIZE);
-    return Promise.all(
-      slice.map(async item => {
-        const itemLang = item.lang || item.cat || 'en';
-        const name = await this.seriesDisplayName(
-          item.ranobedbId as number,
-          itemLang,
-          item.title || String(item.ranobedbId),
-        );
-        return this.seriesItem(item.ranobedbId as number, itemLang, name);
-      }),
-    );
+    return this.toNovelItems(items.slice(start, start + PAGE_SIZE));
   }
 
   private formatDate(yyyymmdd?: number): string | undefined {
