@@ -600,7 +600,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.1.0';
+  version = '1.2.0';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -628,50 +628,39 @@ class Bunkobon implements Plugin.PluginBase {
     };
   }
 
-  /** Expands catalog series entries into their volume entries. */
-  private async expandSeries(
-    items: CatalogItem[],
-  ): Promise<Plugin.NovelItem[]> {
-    const novels: Plugin.NovelItem[] = [];
-    for (const item of items) {
-      if (!item.ranobedbId) continue;
-      const lang = item.lang || item.cat || 'en';
-      const json = (await this.getJson(
-        API + '/series?id=' + item.ranobedbId + '&lang=' + lang,
-      )) as SeriesResponse | null;
-      const books = ((json && json.books) || [])
-        .slice()
-        .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
-      for (const book of books) {
-        if (book.id) {
-          novels.push(
-            this.bookItem(
-              book.id,
-              lang,
-              book.title || book.title_orig || String(book.id),
-            ),
-          );
-        }
-      }
-    }
-    return novels;
+  private seriesItem(id: number | string, lang: string, name: string) {
+    return {
+      name,
+      path: '/series/' + id + '/' + lang,
+      cover: SITE + '/data/official/covers/' + id + '.webp',
+    };
   }
 
-  private async catalogSeries(
+  private async catalogNovels(
     params: string,
     pageNo: number,
-  ): Promise<CatalogItem[]> {
-    const perPage = 8;
-    const offset = (Math.max(1, pageNo) - 1) * perPage;
+  ): Promise<Plugin.NovelItem[]> {
+    const offset = (Math.max(1, pageNo) - 1) * PAGE_SIZE;
     const json = (await this.getJson(
       API +
         '/catalog?limit=' +
-        perPage +
+        PAGE_SIZE +
         '&offset=' +
         offset +
         (params ? '&' + params : ''),
     )) as CatalogResponse | null;
-    return (json && json.items) || [];
+    const novels: Plugin.NovelItem[] = [];
+    for (const item of (json && json.items) || []) {
+      if (!item.ranobedbId) continue;
+      novels.push(
+        this.seriesItem(
+          item.ranobedbId,
+          item.lang || item.cat || 'en',
+          item.title || String(item.ranobedbId),
+        ),
+      );
+    }
+    return novels;
   }
 
   async popularNovels(
@@ -692,17 +681,21 @@ class Bunkobon implements Plugin.PluginBase {
         .sort((a, b) =>
           (b.uploaded_at || '').localeCompare(a.uploaded_at || ''),
         );
+      const seen = new Set<string>();
       const novels: Plugin.NovelItem[] = [];
       for (const entry of entries) {
-        if (entry.book_id) {
-          novels.push(
-            this.bookItem(
-              entry.book_id,
-              entry.lang || 'en',
-              entry.title || String(entry.book_id),
-            ),
-          );
-        }
+        if (!entry.series_id) continue;
+        const lang = entry.lang || 'en';
+        const key = entry.series_id + '/' + lang;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        novels.push(
+          this.seriesItem(
+            entry.series_id,
+            lang,
+            entry.title || String(entry.series_id),
+          ),
+        );
       }
       return novels;
     }
@@ -713,20 +706,16 @@ class Bunkobon implements Plugin.PluginBase {
     if (sort && sort !== 'popular') params.push('sort=' + sort);
     const genre = filters.genre.value;
     if (genre) params.push('genre=' + encodeURIComponent(genre));
-    return this.expandSeries(
-      await this.catalogSeries(params.join('&'), pageNo),
-    );
+    return this.catalogNovels(params.join('&'), pageNo);
   }
 
   async searchNovels(
     searchTerm: string,
     pageNo: number,
   ): Promise<Plugin.NovelItem[]> {
-    return this.expandSeries(
-      await this.catalogSeries(
-        'q=' + encodeURIComponent(searchTerm),
-        pageNo,
-      ),
+    return this.catalogNovels(
+      'q=' + encodeURIComponent(searchTerm),
+      pageNo,
     );
   }
 
@@ -755,7 +744,7 @@ class Bunkobon implements Plugin.PluginBase {
     return title || 'Vol. ' + (book.sort_order || '');
   }
 
-  /** Legacy view used by library entries saved before 1.1.0. */
+  /** Series view: volumes as chapters, read volumes expand to sections. */
   private async parseSeriesNovel(
     novelPath: string,
     segments: string[],
@@ -799,12 +788,41 @@ class Bunkobon implements Plugin.PluginBase {
     const books = (data.books || [])
       .slice()
       .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
-    const chapters: Plugin.ChapterItem[] = books.map((book, i) => ({
-      name: this.chapterName(book, seriesTitle, seriesTitleOrig),
-      path: '/book/' + book.id + '/' + lang,
-      releaseTime: this.formatDate(book.c_release_date),
-      chapterNumber: book.sort_order || i + 1,
-    }));
+    // A volume whose EPUB has been opened once has its section
+    // titles in plugin storage; those volumes expand into their
+    // table-of-contents sections. Unopened volumes stay a single
+    // whole-volume chapter (opening one teaches the plugin its TOC).
+    const chapters: Plugin.ChapterItem[] = [];
+    let number = 0;
+    for (const book of books) {
+      if (!book.id) continue;
+      const label = this.chapterName(book, seriesTitle, seriesTitleOrig);
+      let titles: string[] | undefined;
+      try {
+        titles = storage.get<string[]>(
+          this.sectionStorageKey(String(book.id), lang),
+        );
+      } catch {
+        titles = undefined;
+      }
+      if (titles && titles.length) {
+        titles.forEach((title, i) => {
+          chapters.push({
+            name: label + ' – ' + title,
+            path: '/book/' + book.id + '/' + lang + '/' + i,
+            releaseTime: this.formatDate(book.c_release_date),
+            chapterNumber: ++number,
+          });
+        });
+      } else {
+        chapters.push({
+          name: label,
+          path: '/book/' + book.id + '/' + lang,
+          releaseTime: this.formatDate(book.c_release_date),
+          chapterNumber: ++number,
+        });
+      }
+    }
 
     return {
       path: '/series/' + seriesId + '/' + lang,
