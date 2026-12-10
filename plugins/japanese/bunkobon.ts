@@ -600,7 +600,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.6.1';
+  version = '1.6.2';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -681,9 +681,14 @@ class Bunkobon implements Plugin.PluginBase {
         offset +
         (params ? '&' + params : ''),
     )) as CatalogResponse | null;
-    const items = ((json && json.items) || []).filter(
-      item => item.ranobedbId,
-    );
+    const seen = new Set<string>();
+    const items = ((json && json.items) || []).filter(item => {
+      if (!item.ranobedbId) return false;
+      const key = item.ranobedbId + '/' + (item.lang || item.cat || 'en');
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     return Promise.all(
       items.map(async item => {
         const itemLang = item.lang || item.cat || 'en';
@@ -751,15 +756,61 @@ class Bunkobon implements Plugin.PluginBase {
     return this.catalogNovels(params.join('&'), pageNo);
   }
 
+  private searchItemsCache = new Map<string, CatalogItem[]>();
+
   async searchNovels(
     searchTerm: string,
     pageNo: number,
   ): Promise<Plugin.NovelItem[]> {
     // Search cannot receive the browse filters, and the user reads
     // the Japanese editions only, so search is scoped to cat=jp.
-    return this.catalogNovels(
-      'cat=jp&q=' + encodeURIComponent(searchTerm),
-      pageNo,
+    // The catalog search does not page reliably by offset (later
+    // offsets can return the first page again), and LNReader's
+    // result list corrupts into growing blank rows when the same
+    // path is served twice. So fetch the whole match set once,
+    // de-duplicate it by series, and slice it into pages locally.
+    let items = this.searchItemsCache.get(searchTerm);
+    if (!items) {
+      items = [];
+      const seen = new Set<string>();
+      for (let offset = 0; offset < 800; offset += 80) {
+        const json = (await this.getJson(
+          API +
+            '/catalog?limit=80&offset=' +
+            offset +
+            '&cat=jp&q=' +
+            encodeURIComponent(searchTerm),
+        )) as CatalogResponse | null;
+        const batch = (json && json.items) || [];
+        let added = 0;
+        for (const item of batch) {
+          if (!item.ranobedbId) continue;
+          const key =
+            item.ranobedbId + '/' + (item.lang || item.cat || 'en');
+          if (seen.has(key)) continue;
+          seen.add(key);
+          items.push(item);
+          added++;
+        }
+        if (!batch.length || !added) break;
+        if (json && json.total !== undefined && items.length >= json.total)
+          break;
+      }
+      if (this.searchItemsCache.size > 20) this.searchItemsCache.clear();
+      this.searchItemsCache.set(searchTerm, items);
+    }
+    const start = (Math.max(1, pageNo) - 1) * PAGE_SIZE;
+    const slice = items.slice(start, start + PAGE_SIZE);
+    return Promise.all(
+      slice.map(async item => {
+        const itemLang = item.lang || item.cat || 'en';
+        const name = await this.seriesDisplayName(
+          item.ranobedbId as number,
+          itemLang,
+          item.title || String(item.ranobedbId),
+        );
+        return this.seriesItem(item.ranobedbId as number, itemLang, name);
+      }),
     );
   }
 
