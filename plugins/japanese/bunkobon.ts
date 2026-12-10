@@ -1,4 +1,5 @@
 import { fetchApi, fetchFile } from '@libs/fetch';
+import { storage } from '@libs/storage';
 import { Plugin } from '@/types/plugin';
 import { defaultCover } from '@libs/defaultCover';
 import { FilterTypes, Filters } from '@libs/filterInputs';
@@ -356,6 +357,7 @@ function unzip(
   return files;
 }
 
+
 function normalizePath(path: string): string {
   const parts: string[] = [];
   for (const seg of path.split('/')) {
@@ -369,23 +371,87 @@ function normalizePath(path: string): string {
 const SKIP_DOC =
   /(^|\/)(cover|titlepage|copyright|toc|newsletter|colophon|frontmatter)[^/]*$/i;
 
-/** Turns an EPUB (as raw bytes) into one HTML string of its text content. */
-function epubToHtml(bytes: Uint8Array): string {
+const SKIP_SECTION =
+  /cover|insert|title\s?page|copyright|table of contents|newsletter|colophon/i;
+
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .trim();
+}
+
+function cleanDocBody(html: string): { body: string; textLength: number } {
+  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  let body = bodyMatch ? bodyMatch[1] : html;
+  body = body
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, '')
+    .replace(/<img\b[^>]*>/gi, '')
+    .replace(/<image\b[^>]*\/?>/gi, '');
+  const textLength = body.replace(/<[^>]+>/g, '').trim().length;
+  return { body, textLength };
+}
+
+type TocEntry = { label: string; src: string };
+
+/** Returns the top-level entries of an NCX table of contents. */
+function parseNcxTopLevel(ncxText: string): TocEntry[] {
+  const entries: TocEntry[] = [];
+  const re =
+    /<navPoint\b|<\/navPoint>|<navLabel>\s*<text>([^<]*)<\/text>|<content[^>]*src="([^"]+)"/g;
+  let depth = 0;
+  let current: TocEntry | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(ncxText)) !== null) {
+    if (m[0].indexOf('<navPoint') === 0) {
+      depth++;
+      if (depth === 1) {
+        current = { label: '', src: '' };
+        entries.push(current);
+      }
+    } else if (m[0].indexOf('</navPoint') === 0) {
+      depth--;
+    } else if (m[1] !== undefined) {
+      if (current && depth === 1 && !current.label) {
+        current.label = decodeEntities(m[1]);
+      }
+    } else if (m[2] !== undefined) {
+      if (current && depth === 1 && !current.src) current.src = m[2];
+    }
+  }
+  return entries.filter(e => e.src);
+}
+
+type EpubSection = { title: string; html: string };
+
+/**
+ * Splits an EPUB into its table-of-contents sections (front matter and
+ * image-only plates removed). Falls back to one section per substantial
+ * spine document when the book has no usable TOC.
+ */
+function parseEpub(bytes: Uint8Array): EpubSection[] {
   const files = unzip(bytes, name => /\.(xhtml|html|opf|ncx|xml)$/i.test(name));
   const container = files.get('META-INF/container.xml');
-  if (!container) return '';
-  const containerText = utf8Decode(container);
-  const rootMatch = containerText.match(/full-path="([^"]+)"/);
-  if (!rootMatch) return '';
+  if (!container) return [];
+  const rootMatch = utf8Decode(container).match(/full-path="([^"]+)"/);
+  if (!rootMatch) return [];
   const opfPath = rootMatch[1];
   const opfBytes = files.get(opfPath);
-  if (!opfBytes) return '';
+  if (!opfBytes) return [];
   const opfDir = opfPath.includes('/')
     ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1)
     : '';
   const opf = utf8Decode(opfBytes);
 
-  const manifest = new Map<string, string>();
+  const manifest = new Map<
+    string,
+    { href: string; type: string; properties: string }
+  >();
   const itemRe = /<item\b[^>]*>/g;
   let itemMatch: RegExpExecArray | null;
   while ((itemMatch = itemRe.exec(opf)) !== null) {
@@ -393,47 +459,148 @@ function epubToHtml(bytes: Uint8Array): string {
     const id = (tag.match(/id="([^"]+)"/) || [])[1];
     const href = (tag.match(/href="([^"]+)"/) || [])[1];
     const type = (tag.match(/media-type="([^"]+)"/) || [])[1];
-    if (id && href && type === 'application/xhtml+xml') {
-      manifest.set(id, href.replace(/&amp;/g, '&'));
+    const properties = (tag.match(/properties="([^"]+)"/) || [])[1] || '';
+    if (id && href) {
+      manifest.set(id, {
+        href: href.replace(/&amp;/g, '&'),
+        type,
+        properties,
+      });
     }
   }
 
-  const parts: string[] = [];
+  const spineHrefs: string[] = [];
   const refRe = /<itemref\b[^>]*idref="([^"]+)"/g;
   let refMatch: RegExpExecArray | null;
   while ((refMatch = refRe.exec(opf)) !== null) {
-    const href = manifest.get(refMatch[1]);
-    if (!href) continue;
-    const base = href.split('/').pop() || '';
-    if (SKIP_DOC.test(base)) continue;
-    const entry = files.get(normalizePath(opfDir + href));
-    if (!entry) continue;
-    const html = utf8Decode(entry);
-    const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-    let body = bodyMatch ? bodyMatch[1] : html;
-    body = body
-      .replace(/<script[\s\S]*?<\/script>/gi, '')
-      .replace(/<style[\s\S]*?<\/style>/gi, '')
-      .replace(/<svg[\s\S]*?<\/svg>/gi, '')
-      .replace(/<img\b[^>]*>/gi, '')
-      .replace(/<image\b[^>]*\/?>/gi, '');
-    const textOnly = body.replace(/<[^>]+>/g, '').trim();
-    if (textOnly.length < 300) continue;
-    parts.push(body);
+    const item = manifest.get(refMatch[1]);
+    if (item && item.type === 'application/xhtml+xml') {
+      spineHrefs.push(normalizePath(opfDir + item.href));
+    }
   }
-  return parts.join('\n<hr/>\n');
+
+  const docs = spineHrefs.map(href => {
+    const entry = files.get(href);
+    if (!entry) return { href, body: '', textLength: 0 };
+    const cleaned = cleanDocBody(utf8Decode(entry));
+    return { href, body: cleaned.body, textLength: cleaned.textLength };
+  });
+
+  // Table of contents: NCX (EPUB 2) first, nav document (EPUB 3) second.
+  // TOC srcs are relative to the TOC file's own directory.
+  let tocEntries: TocEntry[] = [];
+  let tocDir = opfDir;
+  let ncxHref = '';
+  let navHref = '';
+  manifest.forEach(item => {
+    if (item.type === 'application/x-dtbncx+xml') ncxHref = item.href;
+    if (item.properties.indexOf('nav') >= 0) navHref = item.href;
+  });
+  if (ncxHref) {
+    const ncxPath = normalizePath(opfDir + ncxHref);
+    const ncxBytes = files.get(ncxPath);
+    if (ncxBytes) {
+      tocEntries = parseNcxTopLevel(utf8Decode(ncxBytes));
+      tocDir = ncxPath.includes('/')
+        ? ncxPath.slice(0, ncxPath.lastIndexOf('/') + 1)
+        : '';
+    }
+  }
+  if (!tocEntries.length && navHref) {
+    const navPath = normalizePath(opfDir + navHref);
+    const navBytes = files.get(navPath);
+    if (navBytes) {
+      const navHtml = utf8Decode(navBytes);
+      const anchorRe = /<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+      let anchorMatch: RegExpExecArray | null;
+      while ((anchorMatch = anchorRe.exec(navHtml)) !== null) {
+        const label = decodeEntities(
+          anchorMatch[2].replace(/<[^>]+>/g, ''),
+        );
+        if (label) tocEntries.push({ label, src: anchorMatch[1] });
+      }
+      tocDir = navPath.includes('/')
+        ? navPath.slice(0, navPath.lastIndexOf('/') + 1)
+        : '';
+    }
+  }
+
+  const sections: EpubSection[] = [];
+  if (tocEntries.length) {
+    const marks: { title: string; start: number }[] = [];
+    for (const entry of tocEntries) {
+      const docPath = normalizePath(tocDir + entry.src.split('#')[0]);
+      const idx = spineHrefs.indexOf(docPath);
+      if (idx < 0) continue;
+      // Two entries starting in the same document merge into one section.
+      if (marks.length && marks[marks.length - 1].start === idx) continue;
+      marks.push({ title: entry.label, start: idx });
+    }
+    for (let i = 0; i < marks.length; i++) {
+      const end = i + 1 < marks.length ? marks[i + 1].start : docs.length;
+      if (SKIP_SECTION.test(marks[i].title)) continue;
+      const bodies: string[] = [];
+      let total = 0;
+      for (let d = marks[i].start; d < end; d++) {
+        if (docs[d].textLength >= 50) {
+          bodies.push(docs[d].body);
+          total += docs[d].textLength;
+        }
+      }
+      if (total < 300 || !bodies.length) continue;
+      sections.push({
+        title: marks[i].title || 'Section ' + (sections.length + 1),
+        html: bodies.join('\n'),
+      });
+    }
+  }
+  if (!sections.length) {
+    for (const doc of docs) {
+      if (doc.textLength < 300) continue;
+      const base = doc.href.split('/').pop() || '';
+      if (SKIP_DOC.test(base)) continue;
+      const heading = doc.body.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/i);
+      const title = heading
+        ? decodeEntities(heading[1].replace(/<[^>]+>/g, ''))
+        : '';
+      sections.push({
+        title: title || base.replace(/\.[^.]+$/, ''),
+        html: doc.body,
+      });
+    }
+  }
+  return sections;
 }
+
+/** Turns an EPUB (as raw bytes) into one HTML string of its text content. */
+function epubToHtml(bytes: Uint8Array): string {
+  return parseEpub(bytes)
+    .map(s => s.html)
+    .join('\n<hr/>\n');
+}
+
+type BookResponse = {
+  id?: number;
+  title?: string;
+  title_orig?: string;
+  description?: string;
+  description_ja?: string;
+  editions?: {
+    staff?: { role_type?: string; name?: string; romaji?: string }[];
+  }[];
+  series?: { id?: number; title?: string; tags?: { name?: string }[] };
+};
 
 // ---------------------------------------------------------------------------
 
-const volumeCache = new Map<string, string>();
+const sectionsCache = new Map<string, EpubSection[]>();
 
 class Bunkobon implements Plugin.PluginBase {
   id = 'bunkobon';
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.0.2';
+  version = '1.1.0';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -444,42 +611,67 @@ class Bunkobon implements Plugin.PluginBase {
     }
   }
 
-  private seriesItem(id: number | string, lang: string, name: string) {
+  private pathSegments(path: string): string[] {
+    return path
+      .split(/[?#]/)[0]
+      .replace(/^https?:\/\/[^/]+/i, '')
+      .replace(/^\/+|\/+$/g, '')
+      .split('/')
+      .filter(Boolean);
+  }
+
+  private bookItem(bookId: number | string, lang: string, title: string) {
     return {
-      name,
-      path: '/series/' + id + '/' + lang,
-      cover: SITE + '/data/official/covers/' + id + '.webp',
+      name: title,
+      path: '/book/' + bookId + '/' + lang,
+      cover: SITE + '/data/official/books/covers/' + bookId + '.webp',
     };
   }
 
-  private catalogItem(item: CatalogItem) {
-    if (!item.ranobedbId) return null;
-    return this.seriesItem(
-      item.ranobedbId,
-      item.lang || item.cat || 'en',
-      item.title || String(item.ranobedbId),
-    );
+  /** Expands catalog series entries into their volume entries. */
+  private async expandSeries(
+    items: CatalogItem[],
+  ): Promise<Plugin.NovelItem[]> {
+    const novels: Plugin.NovelItem[] = [];
+    for (const item of items) {
+      if (!item.ranobedbId) continue;
+      const lang = item.lang || item.cat || 'en';
+      const json = (await this.getJson(
+        API + '/series?id=' + item.ranobedbId + '&lang=' + lang,
+      )) as SeriesResponse | null;
+      const books = ((json && json.books) || [])
+        .slice()
+        .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+      for (const book of books) {
+        if (book.id) {
+          novels.push(
+            this.bookItem(
+              book.id,
+              lang,
+              book.title || book.title_orig || String(book.id),
+            ),
+          );
+        }
+      }
+    }
+    return novels;
   }
 
-  private async catalogNovels(
+  private async catalogSeries(
     params: string,
     pageNo: number,
-  ): Promise<Plugin.NovelItem[]> {
-    const offset = (Math.max(1, pageNo) - 1) * PAGE_SIZE;
+  ): Promise<CatalogItem[]> {
+    const perPage = 8;
+    const offset = (Math.max(1, pageNo) - 1) * perPage;
     const json = (await this.getJson(
       API +
         '/catalog?limit=' +
-        PAGE_SIZE +
+        perPage +
         '&offset=' +
         offset +
         (params ? '&' + params : ''),
     )) as CatalogResponse | null;
-    const novels: Plugin.NovelItem[] = [];
-    for (const item of (json && json.items) || []) {
-      const novel = this.catalogItem(item);
-      if (novel) novels.push(novel);
-    }
-    return novels;
+    return (json && json.items) || [];
   }
 
   async popularNovels(
@@ -500,21 +692,17 @@ class Bunkobon implements Plugin.PluginBase {
         .sort((a, b) =>
           (b.uploaded_at || '').localeCompare(a.uploaded_at || ''),
         );
-      const seen = new Set<string>();
       const novels: Plugin.NovelItem[] = [];
       for (const entry of entries) {
-        if (!entry.series_id) continue;
-        const lang = entry.lang || 'en';
-        const key = entry.series_id + '/' + lang;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        novels.push(
-          this.seriesItem(
-            entry.series_id,
-            lang,
-            entry.title || String(entry.series_id),
-          ),
-        );
+        if (entry.book_id) {
+          novels.push(
+            this.bookItem(
+              entry.book_id,
+              entry.lang || 'en',
+              entry.title || String(entry.book_id),
+            ),
+          );
+        }
       }
       return novels;
     }
@@ -525,16 +713,20 @@ class Bunkobon implements Plugin.PluginBase {
     if (sort && sort !== 'popular') params.push('sort=' + sort);
     const genre = filters.genre.value;
     if (genre) params.push('genre=' + encodeURIComponent(genre));
-    return this.catalogNovels(params.join('&'), pageNo);
+    return this.expandSeries(
+      await this.catalogSeries(params.join('&'), pageNo),
+    );
   }
 
   async searchNovels(
     searchTerm: string,
     pageNo: number,
   ): Promise<Plugin.NovelItem[]> {
-    return this.catalogNovels(
-      'q=' + encodeURIComponent(searchTerm),
-      pageNo,
+    return this.expandSeries(
+      await this.catalogSeries(
+        'q=' + encodeURIComponent(searchTerm),
+        pageNo,
+      ),
     );
   }
 
@@ -563,13 +755,11 @@ class Bunkobon implements Plugin.PluginBase {
     return title || 'Vol. ' + (book.sort_order || '');
   }
 
-  async parseNovel(novelPath: string): Promise<Plugin.SourceNovel> {
-    const segments = novelPath
-      .split(/[?#]/)[0]
-      .replace(/^https?:\/\/[^/]+/i, '')
-      .replace(/^\/+|\/+$/g, '')
-      .split('/')
-      .filter(Boolean);
+  /** Legacy view used by library entries saved before 1.1.0. */
+  private async parseSeriesNovel(
+    novelPath: string,
+    segments: string[],
+  ): Promise<Plugin.SourceNovel> {
     const seriesId = segments[1] || '';
     let lang = segments[2] || 'en';
     let json = (await this.getJson(
@@ -616,7 +806,7 @@ class Bunkobon implements Plugin.PluginBase {
       chapterNumber: book.sort_order || i + 1,
     }));
 
-    const novel: Plugin.SourceNovel = {
+    return {
       path: '/series/' + seriesId + '/' + lang,
       name: seriesTitle || seriesId,
       author: staffName('author'),
@@ -637,7 +827,126 @@ class Bunkobon implements Plugin.PluginBase {
             : NovelStatus.Unknown,
       chapters,
     };
-    return novel;
+  }
+
+  private sectionStorageKey(bookId: string, lang: string): string {
+    return 'bk-sections-' + bookId + '-' + lang;
+  }
+
+  /**
+   * Loads a volume's sections, downloading its EPUB on first use.
+   * The section titles are kept in plugin storage so later detail
+   * views (and library updates) do not re-download the EPUB.
+   */
+  private async loadSections(
+    bookId: string,
+    lang: string,
+  ): Promise<EpubSection[]> {
+    const key = bookId + '/' + lang;
+    const cached = sectionsCache.get(key);
+    if (cached) return cached;
+    let sections: EpubSection[] = [];
+    try {
+      const bytes = await this.fetchEpubBytes(
+        API + '/reader-epub?id=' + bookId + '&lang=' + lang,
+      );
+      if (bytes) sections = parseEpub(bytes);
+    } catch {
+      sections = [];
+    }
+    if (sections.length) {
+      sectionsCache.set(key, sections);
+      while (sectionsCache.size > 2) {
+        const oldest = sectionsCache.keys().next().value;
+        if (oldest === undefined) break;
+        sectionsCache.delete(oldest);
+      }
+      try {
+        storage.set(
+          this.sectionStorageKey(bookId, lang),
+          sections.map(s => s.title),
+        );
+      } catch {
+        // storage is an optimization; ignore failures
+      }
+    }
+    return sections;
+  }
+
+  private async parseBookNovel(
+    segments: string[],
+  ): Promise<Plugin.SourceNovel> {
+    const bookId = segments[1] || '';
+    const lang = segments[2] || 'en';
+    const data = ((await this.getJson(
+      API + '/books?id=' + bookId + '&lang=' + lang,
+    )) || {}) as BookResponse;
+
+    const staff = (data.editions && data.editions[0]?.staff) || [];
+    const staffName = (role: string): string | undefined => {
+      const entry = staff.find(s => s.role_type === role);
+      if (!entry) return undefined;
+      return lang === 'jp' ? entry.name : entry.romaji || entry.name;
+    };
+
+    let summary =
+      lang === 'jp'
+        ? data.description_ja || data.description || ''
+        : data.description || '';
+    summary = summary
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]*)\]/g, '$1')
+      .trim();
+
+    let titles: string[] | undefined;
+    try {
+      titles = storage.get<string[]>(this.sectionStorageKey(bookId, lang));
+    } catch {
+      titles = undefined;
+    }
+    if (!titles || !titles.length) {
+      const sections = await this.loadSections(bookId, lang);
+      if (sections.length) titles = sections.map(s => s.title);
+    }
+
+    const chapters: Plugin.ChapterItem[] = titles?.length
+      ? titles.map((title, i) => ({
+          name: title,
+          path: '/book/' + bookId + '/' + lang + '/' + i,
+          chapterNumber: i + 1,
+        }))
+      : [
+          {
+            name: 'Full Volume',
+            path: '/book/' + bookId + '/' + lang,
+            chapterNumber: 1,
+          },
+        ];
+
+    return {
+      path: '/book/' + bookId + '/' + lang,
+      name: data.title || data.title_orig || bookId,
+      author: staffName('author'),
+      artist: staffName('artist'),
+      cover: bookId
+        ? SITE + '/data/official/books/covers/' + bookId + '.webp'
+        : defaultCover,
+      summary: summary || undefined,
+      genres: ((data.series && data.series.tags) || [])
+        .map(t => t.name || '')
+        .filter(t => t)
+        .join(','),
+      status: NovelStatus.Completed,
+      chapters,
+    };
+  }
+
+  async parseNovel(novelPath: string): Promise<Plugin.SourceNovel> {
+    const segments = this.pathSegments(novelPath);
+    if (segments[0] === 'series') {
+      return this.parseSeriesNovel(novelPath, segments);
+    }
+    return this.parseBookNovel(segments);
   }
 
   /** Downloads one volume's EPUB, trying both binary fetch routes. */
@@ -668,41 +977,29 @@ class Bunkobon implements Plugin.PluginBase {
   }
 
   async parseChapter(chapterPath: string): Promise<string> {
-    const segments = chapterPath
-      .split(/[?#]/)[0]
-      .replace(/^https?:\/\/[^/]+/i, '')
-      .replace(/^\/+|\/+$/g, '')
-      .split('/')
-      .filter(Boolean);
+    const segments = this.pathSegments(chapterPath);
     const bookId = segments[1] || '';
     const lang = segments[2] || 'en';
-    const key = bookId + '/' + lang;
-    const cached = volumeCache.get(key);
-    if (cached) return cached;
+    const index =
+      segments[3] !== undefined ? parseInt(segments[3], 10) : undefined;
 
-    let html = '';
-    try {
-      const bytes = await this.fetchEpubBytes(
-        API + '/reader-epub?id=' + bookId + '&lang=' + lang,
-      );
-      if (bytes) html = epubToHtml(bytes);
-    } catch {
-      html = '';
-    }
-    if (!html) {
+    const sections = await this.loadSections(bookId, lang);
+    if (!sections.length) {
       return (
         '<p>Failed to load this volume. The EPUB endpoint is ' +
         'rate-limited (a few downloads per minute), so wait a bit ' +
         'and try again.</p>'
       );
     }
-    volumeCache.set(key, html);
-    while (volumeCache.size > 2) {
-      const oldest = volumeCache.keys().next().value;
-      if (oldest === undefined) break;
-      volumeCache.delete(oldest);
+    if (
+      index !== undefined &&
+      !isNaN(index) &&
+      index >= 0 &&
+      index < sections.length
+    ) {
+      return sections[index].html;
     }
-    return html;
+    return sections.map(s => s.html).join('\n<hr/>\n');
   }
 
   filters = {
