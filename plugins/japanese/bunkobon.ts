@@ -600,7 +600,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.4.0';
+  version = '1.5.0';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -652,13 +652,22 @@ class Bunkobon implements Plugin.PluginBase {
     const novels: Plugin.NovelItem[] = [];
     for (const item of (json && json.items) || []) {
       if (!item.ranobedbId) continue;
-      novels.push(
-        this.seriesItem(
-          item.ranobedbId,
-          item.lang || item.cat || 'en',
-          item.title || String(item.ranobedbId),
-        ),
-      );
+      const itemLang = item.lang || item.cat || 'en';
+      let name = item.title || String(item.ranobedbId);
+      // The catalog carries only the English display title, but a
+      // Japanese edition's path slug is its Japanese title.
+      if (itemLang === 'jp' && item.path) {
+        const slug =
+          item.path.split('/').filter(Boolean).pop() || '';
+        let decoded = slug;
+        try {
+          decoded = decodeURIComponent(slug);
+        } catch {
+          decoded = slug;
+        }
+        if (/[^\x00-\x7F]/.test(decoded)) name = decoded;
+      }
+      novels.push(this.seriesItem(item.ranobedbId, itemLang, name));
     }
     return novels;
   }
@@ -734,8 +743,12 @@ class Bunkobon implements Plugin.PluginBase {
     book: SeriesBook,
     seriesTitle: string,
     seriesTitleOrig: string,
+    lang: string,
   ): string {
-    const title = book.title || book.title_orig || '';
+    const title =
+      lang === 'jp'
+        ? book.title_orig || book.title || ''
+        : book.title || book.title_orig || '';
     for (const base of [seriesTitle, seriesTitleOrig]) {
       if (base && title.indexOf(base) === 0) {
         const rest = title
@@ -793,7 +806,7 @@ class Bunkobon implements Plugin.PluginBase {
       .slice()
       .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
     const chapters: Plugin.ChapterItem[] = books.map((book, i) => ({
-      name: this.chapterName(book, seriesTitle, seriesTitleOrig),
+      name: this.chapterName(book, seriesTitle, seriesTitleOrig, lang),
       path: '/book/' + book.id + '/' + lang,
       releaseTime: this.formatDate(book.c_release_date),
       chapterNumber: book.sort_order || i + 1,
@@ -801,7 +814,10 @@ class Bunkobon implements Plugin.PluginBase {
 
     return {
       path: '/series/' + seriesId + '/' + lang,
-      name: seriesTitle || seriesId,
+      name:
+        (lang === 'jp'
+          ? seriesTitleOrig || seriesTitle
+          : seriesTitle || seriesTitleOrig) || seriesId,
       author: staffName('author'),
       artist: staffName('artist'),
       cover: seriesId
@@ -918,7 +934,10 @@ class Bunkobon implements Plugin.PluginBase {
 
     return {
       path: '/book/' + bookId + '/' + lang,
-      name: data.title || data.title_orig || bookId,
+      name:
+        (lang === 'jp'
+          ? data.title_orig || data.title
+          : data.title || data.title_orig) || bookId,
       author: staffName('author'),
       artist: staffName('artist'),
       cover: bookId
