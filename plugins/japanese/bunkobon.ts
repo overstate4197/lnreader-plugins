@@ -600,7 +600,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.6.3';
+  version = '1.6.4';
 
   private async getJson(url: string): Promise<unknown> {
     try {
