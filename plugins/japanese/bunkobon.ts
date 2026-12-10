@@ -370,26 +370,16 @@ const SKIP_DOC =
   /(^|\/)(cover|titlepage|copyright|toc|newsletter|colophon|frontmatter)[^/]*$/i;
 
 /** Turns an EPUB (as raw bytes) into one HTML string of its text content. */
-function epubToHtml(bytes: Uint8Array, report?: string[]): string {
+function epubToHtml(bytes: Uint8Array): string {
   const files = unzip(bytes, name => /\.(xhtml|html|opf|ncx|xml)$/i.test(name));
-  if (report) report.push('unzip entries=' + files.size);
   const container = files.get('META-INF/container.xml');
-  if (!container) {
-    if (report) report.push('container.xml missing');
-    return '';
-  }
+  if (!container) return '';
   const containerText = utf8Decode(container);
   const rootMatch = containerText.match(/full-path="([^"]+)"/);
-  if (!rootMatch) {
-    if (report) report.push('rootfile not found in container.xml');
-    return '';
-  }
+  if (!rootMatch) return '';
   const opfPath = rootMatch[1];
   const opfBytes = files.get(opfPath);
-  if (!opfBytes) {
-    if (report) report.push('opf missing: ' + opfPath);
-    return '';
-  }
+  if (!opfBytes) return '';
   const opfDir = opfPath.includes('/')
     ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1)
     : '';
@@ -431,7 +421,6 @@ function epubToHtml(bytes: Uint8Array, report?: string[]): string {
     if (textOnly.length < 300) continue;
     parts.push(body);
   }
-  if (report) report.push('spine docs kept=' + parts.length);
   return parts.join('\n<hr/>\n');
 }
 
@@ -444,7 +433,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.0.1';
+  version = '1.0.2';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -651,63 +640,29 @@ class Bunkobon implements Plugin.PluginBase {
     return novel;
   }
 
-  private errText(e: unknown): string {
-    if (e instanceof Error) return e.name + ': ' + e.message;
-    return String(e);
-  }
-
-  private headHex(bytes: Uint8Array): string {
-    let s = '';
-    for (let i = 0; i < Math.min(4, bytes.length); i++) {
-      s += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
-    }
-    return s;
-  }
-
   /** Downloads one volume's EPUB, trying both binary fetch routes. */
-  private async fetchEpubBytes(
-    url: string,
-    report: string[],
-  ): Promise<Uint8Array | null> {
+  private async fetchEpubBytes(url: string): Promise<Uint8Array | null> {
     try {
       const res = await fetchApi(url);
       const anyRes = res as unknown as {
-        status?: number;
         ok?: boolean;
         arrayBuffer?: () => Promise<ArrayBuffer>;
       };
-      report.push(
-        'fetchApi status=' +
-          anyRes.status +
-          ' ok=' +
-          anyRes.ok +
-          ' arrayBuffer=' +
-          typeof anyRes.arrayBuffer,
-      );
       if (anyRes.ok && typeof anyRes.arrayBuffer === 'function') {
-        const buf = await anyRes.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        report.push(
-          'arrayBuffer bytes=' + bytes.length + ' head=' + this.headHex(bytes),
-        );
+        const bytes = new Uint8Array(await anyRes.arrayBuffer());
         if (bytes.length > 1000) return bytes;
       }
-    } catch (e) {
-      report.push('fetchApi threw: ' + this.errText(e));
+    } catch {
+      // fall through to the fetchFile route
     }
     try {
-      report.push('fetchFile type=' + typeof fetchFile);
       const b64 = await fetchFile(url);
-      report.push('fetchFile len=' + (b64 ? b64.length : 0));
       if (b64) {
         const bytes = base64ToBytes(b64);
-        report.push(
-          'decoded bytes=' + bytes.length + ' head=' + this.headHex(bytes),
-        );
         if (bytes.length > 1000) return bytes;
       }
-    } catch (e) {
-      report.push('fetchFile threw: ' + this.errText(e));
+    } catch {
+      // no route worked
     }
     return null;
   }
@@ -725,20 +680,21 @@ class Bunkobon implements Plugin.PluginBase {
     const cached = volumeCache.get(key);
     if (cached) return cached;
 
-    const report: string[] = ['Bunkobon diag 1.0.1 book=' + key];
     let html = '';
     try {
       const bytes = await this.fetchEpubBytes(
         API + '/reader-epub?id=' + bookId + '&lang=' + lang,
-        report,
       );
-      if (bytes) html = epubToHtml(bytes, report);
-    } catch (e) {
-      report.push('parse threw: ' + this.errText(e));
+      if (bytes) html = epubToHtml(bytes);
+    } catch {
+      html = '';
     }
-    report.push('html length=' + html.length);
     if (!html) {
-      return '<pre>' + report.join('\n') + '</pre>';
+      return (
+        '<p>Failed to load this volume. The EPUB endpoint is ' +
+        'rate-limited (a few downloads per minute), so wait a bit ' +
+        'and try again.</p>'
+      );
     }
     volumeCache.set(key, html);
     while (volumeCache.size > 2) {
