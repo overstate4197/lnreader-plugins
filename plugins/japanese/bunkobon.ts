@@ -600,7 +600,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.6.2';
+  version = '1.6.3';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -821,37 +821,13 @@ class Bunkobon implements Plugin.PluginBase {
     return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8);
   }
 
-  private chapterName(
-    book: SeriesBook,
-    seriesTitle: string,
-    seriesTitleOrig: string,
-    lang: string,
-  ): string {
+  private chapterName(book: SeriesBook, lang: string): string {
+    // The user wants the site's book titles shown as-is, series
+    // name included — no prefix stripping.
     const title =
       lang === 'jp'
         ? book.title_orig || book.title || ''
         : book.title || book.title_orig || '';
-    for (const base of [seriesTitle, seriesTitleOrig]) {
-      if (!base) continue;
-      if (title === base) {
-        // The book is titled exactly like the series (usually
-        // volume 1 of a numbered series).
-        if (book.sort_order) return 'Vol. ' + book.sort_order;
-        continue;
-      }
-      if (title.indexOf(base) === 0) {
-        const rest = title
-          .slice(base.length)
-          .replace(/^[\s,:\-–—]+/, '')
-          .trim();
-        if (!rest) continue;
-        // A bare volume marker like "(2)" or "（2）" is not a
-        // subtitle; present it as a volume number.
-        const volOnly = /^[(（]?(\d+)[)）]?$/.exec(rest);
-        if (volOnly) return 'Vol. ' + volOnly[1];
-        return /^\d+$/.test(rest) ? 'Vol. ' + rest : rest;
-      }
-    }
     return title || 'Vol. ' + (book.sort_order || '');
   }
 
@@ -900,7 +876,7 @@ class Bunkobon implements Plugin.PluginBase {
       .slice()
       .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
     const chapters: Plugin.ChapterItem[] = books.map((book, i) => ({
-      name: this.chapterName(book, seriesTitle, seriesTitleOrig, lang),
+      name: this.chapterName(book, lang),
       path: '/book/' + book.id + '/' + lang,
       releaseTime: this.formatDate(book.c_release_date),
       chapterNumber: book.sort_order || i + 1,
