@@ -600,7 +600,7 @@ class Bunkobon implements Plugin.PluginBase {
   name = 'Bunkobon';
   icon = 'src/en/bunkobon/logo.png';
   site = SITE;
-  version = '1.6.5';
+  version = '1.7.0';
 
   private async getJson(url: string): Promise<unknown> {
     try {
@@ -823,8 +823,22 @@ class Bunkobon implements Plugin.PluginBase {
     if (cat && cat !== 'all') params.push('cat=' + cat);
     const sort = filters.sort.value;
     if (sort && sort !== 'popular') params.push('sort=' + sort);
-    const genre = filters.genre.value;
-    if (genre) params.push('genre=' + encodeURIComponent(genre));
+    // Repeated genre parameters combine with AND on the API
+    // (verified: action 251, fantasy 530, both 183). Older
+    // versions stored a single Picker string; normalize it.
+    const rawGenre = filters.genre.value as unknown;
+    const genres = (
+      Array.isArray(rawGenre)
+        ? (rawGenre as string[])
+        : rawGenre
+          ? [rawGenre as string]
+          : []
+    )
+      .slice()
+      .sort();
+    for (const genre of genres) {
+      params.push('genre=' + encodeURIComponent(genre));
+    }
     return this.browseNovels(params.join('&'), pageNo);
   }
 
@@ -1166,11 +1180,10 @@ class Bunkobon implements Plugin.PluginBase {
       ],
     },
     genre: {
-      type: FilterTypes.Picker,
+      type: FilterTypes.CheckboxGroup,
       label: 'Genre',
-      value: '',
+      value: [],
       options: [
-        { label: '指定なし', value: '' },
         { label: 'Action', value: 'action' },
         { label: 'Adventure', value: 'adventure' },
         { label: 'Boys Love', value: 'boys love' },
