@@ -227,7 +227,7 @@ class PixivR18 implements Plugin.PluginBase {
   name = 'Pixiv R-18';
   icon = 'src/ja/pixiv/logo.png';
   site = 'https://www.pixiv.net';
-  version = '1.0.3';
+  version = '1.1.0';
   imageRequestInit: Plugin.ImageRequestInit = {
     headers: {
       Referer: 'https://www.pixiv.net/',
@@ -306,8 +306,15 @@ class PixivR18 implements Plugin.PluginBase {
     // A selected genre browses that genre's popular list instead of
     // the ranking boards (the genre endpoint is session-aware: it
     // serves R-18 entries only when the account may see them).
-    const genre = filters.genre.value;
-    if (genre) return this.genreNovels(genre, pageNo);
+    // Older versions stored the genre as a single Picker string;
+    // normalize whatever the app hands back into a list.
+    const rawGenre = filters.genre.value as unknown;
+    const genres = Array.isArray(rawGenre)
+      ? (rawGenre as string[])
+      : rawGenre
+        ? [rawGenre as string]
+        : [];
+    if (genres.length) return this.genreNovels(genres, pageNo);
     const page = Math.max(1, Math.min(pageNo || 1, 2));
     // Ranking API only serves p=1-2. No R-18 rookie board exists,
     // so the Latest tab reuses the selected R-18 board.
@@ -372,7 +379,60 @@ class PixivR18 implements Plugin.PluginBase {
     return dedupeByPath(novels);
   }
 
+  private genreComboCache = new Map<string, Plugin.NovelItem[]>();
+
   private async genreNovels(
+    genres: string[],
+    pageNo: number,
+  ): Promise<Plugin.NovelItem[]> {
+    if (genres.length === 1)
+      return this.genreNovelsSingle(genres[0], pageNo);
+    // The genre endpoint serves one genre at a time, so a
+    // combination is the intersection of each genre's popular
+    // list: fetch the top pages of every selected genre once,
+    // keep only works present in all of them, and slice the
+    // result into pages locally. A work that is not popular
+    // enough in one of the genres will not appear.
+    const key = genres.slice().sort().join('+');
+    let items = this.genreComboCache.get(key);
+    if (!items) {
+      const depth = 10;
+      const lists: Plugin.NovelItem[][] = [];
+      for (const genre of genres) {
+        const pageNumbers: number[] = [];
+        for (let p = 1; p <= depth; p++) pageNumbers.push(p);
+        const pages = await Promise.all(
+          pageNumbers.map(p => this.genrePage(genre, p)),
+        );
+        const seen = new Set<string>();
+        const ordered: Plugin.NovelItem[] = [];
+        for (const pageItems of pages) {
+          for (const novel of pageItems) {
+            if (seen.has(novel.path)) continue;
+            seen.add(novel.path);
+            ordered.push(novel);
+          }
+        }
+        lists.push(ordered);
+      }
+      const restSets = lists
+        .slice(1)
+        .map(list => new Set(list.map(n => n.path)));
+      items = lists[0].filter(novel =>
+        restSets.every(set => set.has(novel.path)),
+      );
+      // Do not cache a result built on a failed fetch.
+      if (lists.every(list => list.length > 0)) {
+        if (this.genreComboCache.size > 10) this.genreComboCache.clear();
+        this.genreComboCache.set(key, items);
+      }
+    }
+    const pageSize = 30;
+    const start = (Math.max(1, pageNo || 1) - 1) * pageSize;
+    return items.slice(start, start + pageSize);
+  }
+
+  private async genreNovelsSingle(
     genre: string,
     pageNo: number,
   ): Promise<Plugin.NovelItem[]> {
@@ -650,11 +710,10 @@ class PixivR18 implements Plugin.PluginBase {
       ],
     },
     genre: {
-      type: FilterTypes.Picker,
+      type: FilterTypes.CheckboxGroup,
       label: 'Genre',
-      value: '',
+      value: [],
       options: [
-        { label: '指定なし', value: '' },
         { label: '恋愛', value: 'romance' },
         { label: '異世界ファンタジー', value: 'isekai_fantasy' },
         { label: '現代ファンタジー', value: 'contemporary_fantasy' },
