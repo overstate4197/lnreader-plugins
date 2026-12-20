@@ -128,5 +128,6 @@
     ".husky/**",
     "node_modules/**",
     "./plugins/multisrc/*",
+    "lnreader-hameln/**",
   ],
 }
