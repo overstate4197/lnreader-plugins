@@ -1,242 +1,241 @@
+"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+var cheerio_1 = require("cheerio");
 var fetch_1 = require("@libs/fetch");
 var filterInputs_1 = require("@libs/filterInputs");
-var cheerio_1 = require("cheerio");
-var novelStatus_1 = require("@libs/novelStatus");
 
-function isChallengePage(html) {
-    return (
-        html.indexOf("challenges.cloudflare.com") !== -1 ||
-        html.indexOf("Just a moment") !== -1 ||
-        html.indexOf("/cdn-cgi/challenge-platform") !== -1
-    );
-}
+var DEFAULT_COVER = "https://syosetu.org/favicon.ico";
 
-var CHALLENGE_GUIDANCE =
-    "Cloudflareの確認画面で止まっています。右上の地球アイコン（WebView）から syosetu.org を一度開いて確認を通したあと、再読み込みしてください。";
-
-var HamelnPlugin = /** @class */ (function () {
-    function HamelnPlugin() {
+var Hameln = /** @class */ (function () {
+    function Hameln() {
         this.id = "syosetuOrg";
         this.name = "ハーメルン";
-        this.icon = "src/jp/syosetuOrg/icon.png";
-        this.site = "https://syosetu.org";
-        this.version = "1.0.1";
-        this.fetchHeaders = {
-            Cookie: "over18=off",
-        };
+        this.icon = "src/jp/hameln/icon.png";
+        this.site = "https://syosetu.org/";
+        this.version = "1.0.2";
         this.filters = {
             ranking: {
-                type: filterInputs_1.FilterTypes.Picker,
-                label: "ランキング",
+                label: "ランキング種類",
                 value: "rank_day",
+                type: filterInputs_1.FilterTypes.Picker,
                 options: [
                     { label: "総合 日間", value: "rank_day" },
-                    { label: "総合 日間(加点)", value: "rank_add_day" },
                     { label: "総合 週間", value: "rank_week" },
                     { label: "総合 月間", value: "rank_month" },
-                    { label: "総合 四半期", value: "rank_3month" },
+                    { label: "総合 四半期", value: "rank_quarter" },
                     { label: "総合 年間", value: "rank_year" },
-                    { label: "総合 累計", value: "rank_total" },
-                    { label: "総合 完結累計", value: "rank_complete_total" },
-                    { label: "総合 相対評価", value: "rank_relative" },
-                    { label: "新作 日間(加点)", value: "rank_new" },
-                    { label: "ルーキー 日間(加点)", value: "rank_new_user" },
-                    { label: "二次創作 日間", value: "rank_2_day" },
+                    { label: "総合 累計", value: "rank_all" },
+                    { label: "二次創作 日間", value: "rank_ss_day" },
                     { label: "オリジナル 日間", value: "rank_ori_day" },
-                    { label: "短編 日間", value: "rank_ss_day" },
-                ],
-            },
+                    { label: "短編 日間", value: "rank_short_day" }
+                ]
+            }
         };
     }
 
-    HamelnPlugin.prototype.fetchHamelnHtml = async function (url, waitForSelector) {
-        var challengeHtml = "";
-        if (typeof fetch_1.fetchViaWebview === "function") {
-            for (var attempt = 0; attempt < 2; attempt++) {
-                try {
-                    var res = await (0, fetch_1.fetchViaWebview)(url, {
-                        waitForSelector: waitForSelector,
-                        timeoutMs: 30000,
-                    });
-                    if (res && res.html) {
-                        if (!isChallengePage(res.html)) return res.html;
-                        challengeHtml = res.html;
-                    }
-                } catch (e) {
-                    // fall through to fetchText
-                }
-                if (!challengeHtml) break;
-            }
+    Hameln.prototype.fetchPage = async function (url) {
+        var res = await (0, fetch_1.fetchViaWebview)({ url: url });
+        var body = await res.text();
+        if (
+            body.indexOf("Just a moment...") !== -1 ||
+            body.indexOf("cf-browser-verification") !== -1 ||
+            body.indexOf("Enable JavaScript and cookies to continue") !== -1
+        ) {
+            throw new Error(
+                "Cloudflareの確認画面で止まっています。右上の地球アイコン（WebView）から syosetu.org を一度開いて確認を通したあと、再読み込みしてください。"
+            );
         }
-
-        var body = await (0, fetch_1.fetchText)(url, { headers: this.fetchHeaders });
-        if (body && !isChallengePage(body)) return body;
-
-        var result = challengeHtml || body || "";
-        if (result && isChallengePage(result)) {
-            throw new Error(CHALLENGE_GUIDANCE);
-        }
-        return result;
+        return body;
     };
 
-    HamelnPlugin.prototype.toPath = function (href, basePath) {
-        if (!href) return "";
-        if (href.indexOf("http://") === 0 || href.indexOf("https://") === 0) {
-            try {
-                return new URL(href).pathname;
-            } catch (e) {
-                return href;
-            }
-        }
-        if (href.indexOf("./") === 0 && basePath) {
-            var normalizedBase = basePath.charAt(basePath.length - 1) === "/" ? basePath : basePath + "/";
-            return normalizedBase + href.slice(2);
-        }
-        return href.charAt(0) === "/" ? href : "/" + href;
+    Hameln.prototype.normalizeNovelPath = function (href) {
+        return href.replace(/^https?:\/\/syosetu\.org\//, "").replace(/^\//, "");
     };
 
-    HamelnPlugin.prototype.parseNovelList = function (html) {
-        var self = this;
+    Hameln.prototype.parseNovels = function (html) {
+        var _this = this;
         var $ = (0, cheerio_1.load)(html);
         var novels = [];
+        var seen = {};
+
+        // PC版レイアウト
         $(".section3.search-result").each(function (_, el) {
-            var link = $(el).find("a.blo_title_link").first();
-            var name = link.text().trim();
-            var href = link.attr("href") || "";
-            var path = self.toPath(href);
-            if (name && path) {
-                novels.push({ name: name, path: path });
-            }
+            var titleEl = $(el).find("a.blo_title_link").first();
+            var href = titleEl.attr("href");
+            var name = titleEl.text().trim();
+            if (!href || !name) return;
+
+            var path = _this.normalizeNovelPath(href);
+            if (seen[path]) return;
+            seen[path] = true;
+
+            novels.push({ name: name, path: path, cover: DEFAULT_COVER });
         });
+
+        // スマホ版レイアウト
+        if (novels.length === 0) {
+            $('h3 a.search_novel_title, h3 a[href*="/novel/"]').each(function (_, el) {
+                var anchor = $(el);
+                var href = anchor.attr("href");
+                if (!href || !/\/novel\/\d+\/?$/.test(href)) return;
+
+                var name = anchor
+                    .clone()
+                    .find(".search_novel_order")
+                    .remove()
+                    .end()
+                    .text()
+                    .trim();
+                if (!name) return;
+
+                var path = _this.normalizeNovelPath(href);
+                if (seen[path]) return;
+                seen[path] = true;
+
+                novels.push({ name: name, path: path, cover: DEFAULT_COVER });
+            });
+        }
+
         return novels;
     };
 
-    HamelnPlugin.prototype.popularNovels = async function (pageNo, options) {
-        var showLatestNovels = options && options.showLatestNovels;
+    Hameln.prototype.popularNovels = async function (pageNo, options) {
+        if (pageNo > 1) return [];
         var filters = options && options.filters;
-        var url;
-        if (showLatestNovels) {
-            url = this.site + "/search/?mode=search&type=45&page=" + pageNo;
-        } else {
-            if (pageNo > 1) return [];
-            var mode = (filters && filters.ranking && filters.ranking.value) || "rank_day";
-            url = this.site + "/?mode=" + mode;
-        }
-        var body = await this.fetchHamelnHtml(url, "a.blo_title_link");
-        return this.parseNovelList(body);
+        var mode = (filters && filters.ranking && filters.ranking.value) || "rank_day";
+        var url = this.site + "?mode=" + mode;
+        var body = await this.fetchPage(url);
+        return this.parseNovels(body);
     };
 
-    HamelnPlugin.prototype.parseNovel = async function (novelPath) {
-        var self = this;
-        var cleanPath = this.toPath(novelPath);
+    Hameln.prototype.parseNovel = async function (novelPath) {
+        var _this = this;
+        var cleanPath = novelPath.replace(/^\//, "");
         var url = this.site + cleanPath;
-        var body = await this.fetchHamelnHtml(url, ".ss");
+        var body = await this.fetchPage(url);
         var $ = (0, cheerio_1.load)(body);
 
-        var novel = {
-            path: cleanPath,
-            name: "Untitled",
-            status: novelStatus_1.NovelStatus.Ongoing,
-        };
+        var name =
+            $('span[itemprop="name"]').first().text().trim() ||
+            $("h1 a").first().text().trim() ||
+            $("h1").first().text().trim() ||
+            "無題";
 
-        var ssBlock = $(".ss").first();
-        var itempropName = ssBlock.find('[itemprop="name"]').first().text().trim();
-        if (itempropName) {
-            novel.name = itempropName;
-            novel.author =
-                ssBlock.find('[itemprop="author"] [itemprop="name"]').first().text().trim() ||
-                ssBlock.find('[itemprop="author"]').first().text().trim();
-        } else {
-            novel.name =
-                ssBlock.find('p span a[href="./"]').first().text().trim() ||
-                $("title").text().replace(/ - ハーメルン$/, "").trim();
-            novel.author = ssBlock.find('p a[href*="/user/"]').first().text().trim();
-        }
+        var author =
+            $('[itemprop="author"]').first().text().trim() ||
+            $('a[href*="/user/"]').first().text().trim() ||
+            "";
 
-        var genreTags = [];
-        ssBlock.find('[itemprop="genre"] a, a.alert_color, [itemprop="keywords"] a').each(function (_, el) {
+        var genres = [];
+        $('[itemprop="genre"] a, [itemprop="keywords"] a, a.alert_color').each(function (_, el) {
             var t = $(el).text().trim();
-            if (t && genreTags.indexOf(t) === -1) {
-                genreTags.push(t);
-            }
+            if (t && genres.indexOf(t) === -1) genres.push(t);
         });
-        if (genreTags.length > 0) {
-            novel.genres = genreTags.join(",");
-        }
 
-        var ssHtml = ssBlock.html() || "";
-        var hrParts = ssHtml.split(/<hr[^>]*>/i);
-        if (hrParts.length >= 3) {
-            var summaryText = (0, cheerio_1.load)(hrParts[hrParts.length - 1]).text().trim();
-            if (summaryText) {
-                novel.summary = summaryText;
-            }
+        var summary = "";
+        var entryBox = $("#entry_box").first();
+        if (entryBox.length) {
+            var cloned = entryBox.clone();
+            cloned.find('[itemprop="genre"], [itemprop="keywords"], a').remove();
+            summary = cloned
+                .text()
+                .replace(/原作：[\s\S]*?タグ：/g, "")
+                .replace(/タグ：/g, "")
+                .trim();
         }
-
-        if (ssBlock.text().indexOf("完結") !== -1) {
-            novel.status = novelStatus_1.NovelStatus.Completed;
+        if (!summary) {
+            summary = $(".ss .intro, #maind .ss div").first().text().trim();
         }
 
         var chapters = [];
-        var episodeLinks = $("li.episode-list__item a.episode-list__link");
-        if (episodeLinks.length > 0) {
-            episodeLinks.each(function (idx, el) {
-                var a = $(el);
-                var name = a.find(".episode-list__title").text().trim() || a.text().trim();
-                var href = a.attr("href") || "";
-                var path = self.toPath(href, cleanPath);
-                var releaseTime = a.find(".episode-list__date").text().trim();
-                if (name && path) {
-                    chapters.push({
-                        name: name,
-                        path: path,
-                        releaseTime: releaseTime || undefined,
-                        chapterNumber: idx + 1,
-                    });
-                }
-            });
-        } else if ($("#honbun").length > 0) {
+        var baseNovelUrl = cleanPath.slice(-1) === "/" ? cleanPath : cleanPath + "/";
+
+        $("li.episode-list__item a[href]").each(function (index, el) {
+            var anchor = $(el);
+            var href = anchor.attr("href");
+            if (!href) return;
+
+            var chName =
+                anchor.find('span[id^="sio"]').first().text().trim() ||
+                anchor.clone().find(".date, time").remove().end().text().trim() ||
+                "第" + (index + 1) + "話";
+
+            var chPath = href;
+            if (chPath.indexOf("./") === 0) {
+                chPath = baseNovelUrl + chPath.slice(2);
+            } else {
+                chPath = _this.normalizeNovelPath(chPath);
+            }
+
+            var releaseTime =
+                anchor.find("time").first().text().trim() ||
+                anchor.find(".date").first().text().trim() ||
+                undefined;
+
             chapters.push({
-                name: novel.name,
+                name: chName,
+                path: chPath,
+                releaseTime: releaseTime,
+                chapterNumber: index + 1
+            });
+        });
+
+        if (chapters.length === 0) {
+            chapters.push({
+                name: "本編",
                 path: cleanPath,
-                chapterNumber: 1,
+                chapterNumber: 1
             });
         }
 
-        novel.chapters = chapters;
-        return novel;
+        return {
+            path: cleanPath,
+            name: name,
+            cover: DEFAULT_COVER,
+            author: author,
+            summary: summary,
+            genres: genres.join(", "),
+            status: "Ongoing",
+            chapters: chapters
+        };
     };
 
-    HamelnPlugin.prototype.parseChapter = async function (chapterPath) {
-        var cleanPath = this.toPath(chapterPath);
+    Hameln.prototype.parseChapter = async function (chapterPath) {
+        var cleanPath = chapterPath.replace(/^\//, "");
         var url = this.site + cleanPath;
-        var body = await this.fetchHamelnHtml(url, "#honbun");
+        var body = await this.fetchPage(url);
         var $ = (0, cheerio_1.load)(body);
 
-        var maegakiEl = $("#maegaki");
-        var honbunEl = $("#honbun");
-        var atogakiEl = $("#atogaki");
-
-        var maegaki = maegakiEl.length ? (maegakiEl.html() || "").trim() : "";
-        var honbun = honbunEl.length ? (honbunEl.html() || "").trim() : "";
-        var atogaki = atogakiEl.length ? (atogakiEl.html() || "").trim() : "";
-
         var parts = [];
-        if (maegaki) parts.push('<div class="maegaki">' + maegaki + "</div><hr/>");
-        parts.push('<div class="honbun">' + honbun + "</div>");
-        if (atogaki) parts.push('<hr/><div class="atogaki">' + atogaki + "</div>");
+        var maegaki = $("#maegaki").html();
+        var honbun = $("#honbun").html();
+        var atogaki = $("#atogaki").html();
 
-        return parts.join("\n");
+        if (maegaki && maegaki.trim()) {
+            parts.push('<div class="maegaki">' + maegaki + "</div><hr>");
+        }
+        if (honbun && honbun.trim()) {
+            parts.push('<div class="honbun">' + honbun + "</div>");
+        }
+        if (atogaki && atogaki.trim()) {
+            parts.push('<hr><div class="atogaki">' + atogaki + "</div>");
+        }
+
+        return parts.join("\n") || body;
     };
 
-    HamelnPlugin.prototype.searchNovels = async function (searchTerm, pageNo) {
-        var url = this.site + "/search/?mode=search&word=" + encodeURIComponent(searchTerm) + "&page=" + pageNo;
-        var body = await this.fetchHamelnHtml(url, ".section3.search-result");
-        return this.parseNovelList(body);
+    Hameln.prototype.searchNovels = async function (searchTerm, pageNo) {
+        var url =
+            this.site +
+            "search/?mode=search&word=" +
+            encodeURIComponent(searchTerm) +
+            "&page=" +
+            pageNo;
+        var body = await this.fetchPage(url);
+        return this.parseNovels(body);
     };
 
-    return HamelnPlugin;
+    return Hameln;
 }());
 
-exports.default = new HamelnPlugin();
+exports.default = new Hameln();
