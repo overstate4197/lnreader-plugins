@@ -15,7 +15,7 @@ class HamelnR18 implements Plugin.PluginBase {
   name = 'Hameln R18';
   icon = 'src/jp/hamelnr18/logo.png';
   site = 'https://h.syosetu.org/';
-  version = '1.1.4';
+  version = '1.1.5';
 
   private isChallenge(body: string): boolean {
     return (
@@ -125,6 +125,26 @@ class HamelnR18 implements Plugin.PluginBase {
       const title = withGensaku(titleEl.text().trim(), gensakuFor(el));
       push(title, href);
     });
+
+    // Mobile layout: the app WebView receives the smartphone HTML,
+    // where each entry is a .search_box with the title in h3 a and
+    // the 原作 link in a following paragraph.
+    if (!novels.length) {
+      $('.search_box').each((_, el) => {
+        const titleEl = $(el).find('h3 a[href*="/novel/"]').first();
+        const href = titleEl.attr('href');
+        if (!href) return;
+        const name = titleEl
+          .clone()
+          .find('.search_novel_order')
+          .remove()
+          .end()
+          .text()
+          .trim()
+          .replace(/^\d+位\s*/, '');
+        push(withGensaku(name, gensakuIn($(el))), href);
+      });
+    }
 
     // Mobile layout fallback.
     if (!novels.length) {
