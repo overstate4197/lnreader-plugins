@@ -4,13 +4,24 @@ var filterInputs_1 = require("@libs/filterInputs");
 var cheerio_1 = require("cheerio");
 var novelStatus_1 = require("@libs/novelStatus");
 
+function isChallengePage(html) {
+    return (
+        html.indexOf("challenges.cloudflare.com") !== -1 ||
+        html.indexOf("Just a moment") !== -1 ||
+        html.indexOf("/cdn-cgi/challenge-platform") !== -1
+    );
+}
+
+var CHALLENGE_GUIDANCE =
+    "Cloudflareの確認画面で止まっています。右上の地球アイコン（WebView）から syosetu.org を一度開いて確認を通したあと、再読み込みしてください。";
+
 var HamelnPlugin = /** @class */ (function () {
     function HamelnPlugin() {
         this.id = "syosetuOrg";
         this.name = "ハーメルン";
         this.icon = "src/jp/syosetuOrg/icon.png";
         this.site = "https://syosetu.org";
-        this.version = "1.0.0";
+        this.version = "1.0.1";
         this.fetchHeaders = {
             Cookie: "over18=off",
         };
@@ -38,6 +49,36 @@ var HamelnPlugin = /** @class */ (function () {
             },
         };
     }
+
+    HamelnPlugin.prototype.fetchHamelnHtml = async function (url, waitForSelector) {
+        var challengeHtml = "";
+        if (typeof fetch_1.fetchViaWebview === "function") {
+            for (var attempt = 0; attempt < 2; attempt++) {
+                try {
+                    var res = await (0, fetch_1.fetchViaWebview)(url, {
+                        waitForSelector: waitForSelector,
+                        timeoutMs: 30000,
+                    });
+                    if (res && res.html) {
+                        if (!isChallengePage(res.html)) return res.html;
+                        challengeHtml = res.html;
+                    }
+                } catch (e) {
+                    // fall through to fetchText
+                }
+                if (!challengeHtml) break;
+            }
+        }
+
+        var body = await (0, fetch_1.fetchText)(url, { headers: this.fetchHeaders });
+        if (body && !isChallengePage(body)) return body;
+
+        var result = challengeHtml || body || "";
+        if (result && isChallengePage(result)) {
+            throw new Error(CHALLENGE_GUIDANCE);
+        }
+        return result;
+    };
 
     HamelnPlugin.prototype.toPath = function (href, basePath) {
         if (!href) return "";
@@ -82,7 +123,7 @@ var HamelnPlugin = /** @class */ (function () {
             var mode = (filters && filters.ranking && filters.ranking.value) || "rank_day";
             url = this.site + "/?mode=" + mode;
         }
-        var body = await (0, fetch_1.fetchText)(url, { headers: this.fetchHeaders });
+        var body = await this.fetchHamelnHtml(url, "a.blo_title_link");
         return this.parseNovelList(body);
     };
 
@@ -90,7 +131,7 @@ var HamelnPlugin = /** @class */ (function () {
         var self = this;
         var cleanPath = this.toPath(novelPath);
         var url = this.site + cleanPath;
-        var body = await (0, fetch_1.fetchText)(url, { headers: this.fetchHeaders });
+        var body = await this.fetchHamelnHtml(url, ".ss");
         var $ = (0, cheerio_1.load)(body);
 
         var novel = {
@@ -170,7 +211,7 @@ var HamelnPlugin = /** @class */ (function () {
     HamelnPlugin.prototype.parseChapter = async function (chapterPath) {
         var cleanPath = this.toPath(chapterPath);
         var url = this.site + cleanPath;
-        var body = await (0, fetch_1.fetchText)(url, { headers: this.fetchHeaders });
+        var body = await this.fetchHamelnHtml(url, "#honbun");
         var $ = (0, cheerio_1.load)(body);
 
         var maegakiEl = $("#maegaki");
@@ -191,7 +232,7 @@ var HamelnPlugin = /** @class */ (function () {
 
     HamelnPlugin.prototype.searchNovels = async function (searchTerm, pageNo) {
         var url = this.site + "/search/?mode=search&word=" + encodeURIComponent(searchTerm) + "&page=" + pageNo;
-        var body = await (0, fetch_1.fetchText)(url, { headers: this.fetchHeaders });
+        var body = await this.fetchHamelnHtml(url, ".section3.search-result");
         return this.parseNovelList(body);
     };
 

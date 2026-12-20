@@ -1,15 +1,23 @@
-import { fetchText } from '@libs/fetch';
+import { fetchText, fetchViaWebview } from '@libs/fetch';
 import { Plugin } from '@/types/plugin';
 import { Filters, FilterTypes } from '@libs/filterInputs';
 import { load as loadCheerio } from 'cheerio';
 import { NovelStatus } from '@libs/novelStatus';
+
+const isChallengePage = (html: string): boolean =>
+  html.includes('challenges.cloudflare.com') ||
+  html.includes('Just a moment') ||
+  html.includes('/cdn-cgi/challenge-platform');
+
+const CHALLENGE_GUIDANCE =
+  'Cloudflareの確認画面で止まっています。右上の地球アイコン（WebView）から syosetu.org を一度開いて確認を通したあと、再読み込みしてください。';
 
 class HamelnPlugin implements Plugin.PluginBase {
   id = 'syosetuOrg';
   name = 'ハーメルン';
   icon = 'src/jp/syosetuOrg/icon.png';
   site = 'https://syosetu.org';
-  version = '1.0.0';
+  version = '1.0.1';
 
   filters = {
     ranking: {
@@ -38,6 +46,36 @@ class HamelnPlugin implements Plugin.PluginBase {
   private fetchHeaders = {
     Cookie: 'over18=off',
   };
+
+  private async fetchHamelnHtml(url: string, waitForSelector?: string): Promise<string> {
+    let challengeHtml = '';
+    if (typeof fetchViaWebview === 'function') {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetchViaWebview(url, {
+            waitForSelector,
+            timeoutMs: 30000,
+          });
+          if (res && res.html) {
+            if (!isChallengePage(res.html)) return res.html;
+            challengeHtml = res.html;
+          }
+        } catch {
+          // fall through to fetchText
+        }
+        if (!challengeHtml) break;
+      }
+    }
+
+    const body = await fetchText(url, { headers: this.fetchHeaders });
+    if (body && !isChallengePage(body)) return body;
+
+    const result = challengeHtml || body || '';
+    if (result && isChallengePage(result)) {
+      throw new Error(CHALLENGE_GUIDANCE);
+    }
+    return result;
+  }
 
   private toPath(href: string, basePath?: string): string {
     if (!href) return '';
@@ -79,23 +117,21 @@ class HamelnPlugin implements Plugin.PluginBase {
     let url: string;
 
     if (showLatestNovels) {
-      // 最終更新日時(新しい順)
       url = `${this.site}/search/?mode=search&type=45&page=${pageNo}`;
     } else {
-      // ハーメルンのランキングは1ページに100件表示（ページングなし）
       if (pageNo > 1) return [];
       const mode = filters?.ranking?.value || 'rank_day';
       url = `${this.site}/?mode=${mode}`;
     }
 
-    const body = await fetchText(url, { headers: this.fetchHeaders });
+    const body = await this.fetchHamelnHtml(url, 'a.blo_title_link');
     return this.parseNovelList(body);
   }
 
   async parseNovel(novelPath: string): Promise<Plugin.SourceNovel> {
     const cleanPath = this.toPath(novelPath);
     const url = `${this.site}${cleanPath}`;
-    const body = await fetchText(url, { headers: this.fetchHeaders });
+    const body = await this.fetchHamelnHtml(url, '.ss');
     const $ = loadCheerio(body);
 
     const novel: Plugin.SourceNovel = {
@@ -106,7 +142,6 @@ class HamelnPlugin implements Plugin.PluginBase {
 
     const ssBlock = $('.ss').first();
 
-    // 連載小説 vs 短編小説でタイトル・作者のDOM構造が異なる
     const itempropName = ssBlock.find('[itemprop="name"]').first().text().trim();
     if (itempropName) {
       novel.name = itempropName;
@@ -129,7 +164,6 @@ class HamelnPlugin implements Plugin.PluginBase {
       novel.genres = genreTags.join(',');
     }
 
-    // あらすじ（最初の .ss 内の <hr> で区切られた末尾ブロック付近）
     const ssHtml = ssBlock.html() || '';
     const hrParts = ssHtml.split(/<hr[^>]*>/i);
     if (hrParts.length >= 3) {
@@ -163,7 +197,6 @@ class HamelnPlugin implements Plugin.PluginBase {
         }
       });
     } else if ($('#honbun').length > 0) {
-      // 短編（目次がなく本文が直接載っている形式）
       chapters.push({
         name: novel.name,
         path: cleanPath,
@@ -178,7 +211,7 @@ class HamelnPlugin implements Plugin.PluginBase {
   async parseChapter(chapterPath: string): Promise<string> {
     const cleanPath = this.toPath(chapterPath);
     const url = `${this.site}${cleanPath}`;
-    const body = await fetchText(url, { headers: this.fetchHeaders });
+    const body = await this.fetchHamelnHtml(url, '#honbun');
     const $ = loadCheerio(body);
 
     const maegaki = $('#maegaki').html()?.trim();
@@ -195,7 +228,7 @@ class HamelnPlugin implements Plugin.PluginBase {
 
   async searchNovels(searchTerm: string, pageNo: number): Promise<Plugin.NovelItem[]> {
     const url = `${this.site}/search/?mode=search&word=${encodeURIComponent(searchTerm)}&page=${pageNo}`;
-    const body = await fetchText(url, { headers: this.fetchHeaders });
+    const body = await this.fetchHamelnHtml(url, '.section3.search-result');
     return this.parseNovelList(body);
   }
 }
