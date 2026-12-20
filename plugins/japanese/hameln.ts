@@ -16,7 +16,7 @@ class Hameln implements Plugin.PluginBase {
   name = 'Hameln';
   icon = 'src/jp/hameln/logo.png';
   site = 'https://syosetu.org/';
-  version = '1.2.0';
+  version = '1.3.0';
 
   private async fetchPage(url: string): Promise<string> {
     const res = await fetchViaWebview(url, { timeoutMs: 30000 });
@@ -80,6 +80,17 @@ class Hameln implements Plugin.PluginBase {
     pageNo: number,
     { filters }: Plugin.PopularNovelsOptions<typeof this.filters>,
   ): Promise<Plugin.NovelItem[]> {
+    const tag = (filters.tag.value || '').trim();
+    if (tag) {
+      const body = await this.fetchPage(
+        this.site +
+          'search/?tag=' +
+          encodeURIComponent(tag) +
+          '&page=' +
+          Math.max(1, pageNo || 1),
+      );
+      return this.parseNovels(body);
+    }
     if (pageNo > 1) return [];
     const mode = filters.ranking.value || 'rank_day';
     const body = await this.fetchPage(this.site + '?mode=' + mode);
@@ -247,11 +258,57 @@ class Hameln implements Plugin.PluginBase {
         { label: '総合 月間', value: 'rank_month' },
         { label: '総合 四半期', value: 'rank_quarter' },
         { label: '総合 年間', value: 'rank_year' },
-        { label: '総合 累計', value: 'rank_all' },
-        { label: '二次創作 日間', value: 'rank_ss_day' },
-        { label: 'オリジナル 日間', value: 'rank_ori_day' },
+        { label: '総合 累計', value: 'rank_total' },
+        { label: '総合 日間加点', value: 'rank_add_day' },
+        { label: '総合 新作日間', value: 'rank_new_day' },
+        { label: '総合 ルーキー日間', value: 'rank_rookie_day' },
+        { label: '総合 完結累計', value: 'rank_end' },
+        { label: '総合 相対評価', value: 'rank_relative' },
+        { label: '総合 完結相対評価', value: 'rank_end_relative' },
+        { label: '総合 WSI', value: 'rank_wsi' },
+        { label: '二次創作 日間', value: 'rank_2_day' },
+        { label: '二次創作 週間', value: 'rank_2_week' },
+        { label: '二次創作 月間', value: 'rank_2_month' },
+        { label: '二次創作 四半期', value: 'rank_2_quarter' },
+        { label: '二次創作 年間', value: 'rank_2_year' },
+        { label: '二次創作 累計', value: 'rank_2_total' },
+        { label: '二次創作 日間加点', value: 'rank_2_add_day' },
+        { label: '二次創作 新作日間', value: 'rank_2_new_day' },
+        { label: '二次創作 ルーキー日間', value: 'rank_2_rookie_day' },
+        { label: '二次創作 完結累計', value: 'rank_2_end' },
+        { label: '二次創作 相対評価', value: 'rank_2_relative' },
+        { label: '二次創作 完結相対評価', value: 'rank_2_end_relative' },
+        { label: '二次創作 WSI', value: 'rank_2_wsi' },
+        { label: 'オリジナル 日間', value: 'rank_1_day' },
+        { label: 'オリジナル 週間', value: 'rank_1_week' },
+        { label: 'オリジナル 月間', value: 'rank_1_month' },
+        { label: 'オリジナル 四半期', value: 'rank_1_quarter' },
+        { label: 'オリジナル 年間', value: 'rank_1_year' },
+        { label: 'オリジナル 累計', value: 'rank_1_total' },
+        { label: 'オリジナル 日間加点', value: 'rank_1_add_day' },
+        { label: 'オリジナル 新作日間', value: 'rank_1_new_day' },
+        { label: 'オリジナル ルーキー日間', value: 'rank_1_rookie_day' },
+        { label: 'オリジナル 完結累計', value: 'rank_1_end' },
+        { label: 'オリジナル 相対評価', value: 'rank_1_relative' },
+        { label: 'オリジナル 完結相対評価', value: 'rank_1_end_relative' },
+        { label: 'オリジナル WSI', value: 'rank_1_wsi' },
         { label: '短編 日間', value: 'rank_short_day' },
+        { label: '短編 週間', value: 'rank_short_week' },
+        { label: '短編 月間', value: 'rank_short_month' },
+        { label: '短編 四半期', value: 'rank_short_quarter' },
+        { label: '短編 年間', value: 'rank_short_year' },
+        { label: '短編 累計', value: 'rank_short_total' },
+        { label: '短編 相対評価', value: 'rank_short_relative' },
+        { label: '短編 WSI', value: 'rank_short_wsi' },
+        { label: 'お気に率', value: 'rank_fav_rate' },
+        { label: '日間加点透明', value: 'rank_transparent_day' },
+        { label: '週間その他原作', value: 'rank_other_week' },
       ],
+    },
+    tag: {
+      type: FilterTypes.TextInput,
+      label: 'タグ（入力するとタグ検索）',
+      value: '',
     },
   } satisfies Filters;
 }
