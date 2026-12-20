@@ -15,7 +15,7 @@ class HamelnR18 implements Plugin.PluginBase {
   name = 'Hameln R18';
   icon = 'src/jp/hamelnr18/logo.png';
   site = 'https://h.syosetu.org/';
-  version = '1.1.5';
+  version = '1.1.6';
 
   private isChallenge(body: string): boolean {
     return (
@@ -362,20 +362,20 @@ class HamelnR18 implements Plugin.PluginBase {
         { label: 'R18 日間', value: 'rank_r18_day' },
         { label: 'R18 週間', value: 'rank_r18_week' },
         { label: 'R18 月間', value: 'rank_r18_month' },
-        { label: 'R18 四半期', value: 'rank_r18_quarter' },
+        { label: 'R18 四半期', value: 'rank_r18_3month' },
         { label: 'R18 年間', value: 'rank_r18_year' },
         { label: 'R18 累計', value: 'rank_r18_total' },
         { label: 'R18 日間加点', value: 'rank_r18_add_day' },
-        { label: 'R18 新作日間', value: 'rank_r18_new_day' },
-        { label: 'R18 ルーキー日間', value: 'rank_r18_rookie_day' },
-        { label: 'R18 完結累計', value: 'rank_r18_end' },
+        { label: 'R18 新作日間', value: 'rank_r18_new' },
+        { label: 'R18 ルーキー日間', value: 'rank_r18_new_user' },
+        { label: 'R18 完結累計', value: 'rank_r18_complete_total' },
         { label: 'R18 相対評価', value: 'rank_r18_relative' },
-        { label: 'R18 完結相対評価', value: 'rank_r18_end_relative' },
+        { label: 'R18 完結相対評価', value: 'rank_r18_complete_relative' },
         { label: 'R18 WSI', value: 'rank_r18_wsi' },
         { label: 'R18二次 日間', value: 'rank_r18_2_day' },
-        { label: 'R18オリ 日間', value: 'rank_r18_1_day' },
-        { label: 'R18 お気に率', value: 'rank_r18_fav_rate' },
-        { label: 'R18 日間加点透明', value: 'rank_r18_transparent_day' },
+        { label: 'R18オリ 日間', value: 'rank_r18_ori_day' },
+        { label: 'R18 お気に率', value: 'rank_r18_favo_ratio_nocolor' },
+        { label: 'R18 日間加点透明', value: 'rank_r18_add_day2' },
       ],
     },
     tag: {
