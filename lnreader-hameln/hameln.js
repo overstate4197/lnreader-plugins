@@ -12,7 +12,7 @@ var Hameln = /** @class */ (function () {
         this.name = "ハーメルン";
         this.icon = "src/jp/hameln/icon.png";
         this.site = "https://syosetu.org/";
-        this.version = "1.0.2";
+        this.version = "1.0.3";
         this.filters = {
             ranking: {
                 label: "ランキング種類",
@@ -34,9 +34,10 @@ var Hameln = /** @class */ (function () {
     }
 
     Hameln.prototype.fetchPage = async function (url) {
-        var res = await (0, fetch_1.fetchViaWebview)({ url: url });
-        var body = await res.text();
+        var res = await (0, fetch_1.fetchViaWebview)(url, { timeoutMs: 30000 });
+        var body = (res && res.html) || "";
         if (
+            !body ||
             body.indexOf("Just a moment...") !== -1 ||
             body.indexOf("cf-browser-verification") !== -1 ||
             body.indexOf("Enable JavaScript and cookies to continue") !== -1

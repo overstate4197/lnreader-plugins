@@ -11,7 +11,7 @@ class Hameln implements Plugin.PluginBase {
   name = 'ハーメルン';
   icon = 'src/jp/hameln/icon.png';
   site = 'https://syosetu.org/';
-  version = '1.0.2';
+  version = '1.0.3';
 
   filters: Filters = {
     ranking: {
@@ -33,9 +33,10 @@ class Hameln implements Plugin.PluginBase {
   };
 
   private async fetchPage(url: string): Promise<string> {
-    const res = await fetchViaWebview({ url });
-    const body = await res.text();
+    const res = await fetchViaWebview(url, { timeoutMs: 30000 });
+    const body = (res && res.html) || '';
     if (
+      !body ||
       body.includes('Just a moment...') ||
       body.includes('cf-browser-verification') ||
       body.includes('Enable JavaScript and cookies to continue')
