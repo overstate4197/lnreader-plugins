@@ -15,7 +15,7 @@ class HamelnR18 implements Plugin.PluginBase {
   name = 'Hameln R18';
   icon = 'src/jp/hamelnr18/logo.png';
   site = 'https://h.syosetu.org/';
-  version = '1.1.1';
+  version = '1.1.2';
 
   private isChallenge(body: string): boolean {
     return (
@@ -75,11 +75,31 @@ class HamelnR18 implements Plugin.PluginBase {
       const href = titleEl.attr('href');
       if (!href) return;
       let title = titleEl.text().trim();
-      const gensaku = $(el)
-        .find('a[href*="genre_original="]')
-        .first()
-        .text()
-        .trim();
+      // Ranking/search cards link the original work as
+      // search/?gensaku=原作：<name> (originals use 原作：オリジナル).
+      let gensaku = '';
+      $(el)
+        .find('a[href*="gensaku="]')
+        .each((_, a) => {
+          const href = $(a).attr('href') || '';
+          let decoded = href;
+          try {
+            decoded = decodeURIComponent(href);
+          } catch (e) {
+            // keep raw href
+          }
+          if (decoded.includes('原作：')) {
+            const t = $(a).text().trim();
+            if (t && t !== 'オリジナル') gensaku = t;
+          }
+        });
+      if (!gensaku) {
+        gensaku = $(el)
+          .find('a[href*="genre_original="]')
+          .first()
+          .text()
+          .trim();
+      }
       if (gensaku && !title.includes(gensaku)) {
         title = title + '【' + gensaku + '】';
       }
