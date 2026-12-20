@@ -16,7 +16,7 @@ class Hameln implements Plugin.PluginBase {
   name = 'Hameln';
   icon = 'src/jp/hameln/logo.png';
   site = 'https://syosetu.org/';
-  version = '1.3.2';
+  version = '1.3.3';
 
   private async fetchPage(url: string): Promise<string> {
     const res = await fetchViaWebview(url, { timeoutMs: 30000 });
@@ -81,7 +81,7 @@ class Hameln implements Plugin.PluginBase {
           .trim();
       }
       if (gensaku && !title.includes(gensaku)) {
-        title = title + '【' + gensaku + '】';
+        title = '【' + gensaku + '】' + title;
       }
       push(title, href);
     });
@@ -167,7 +167,7 @@ class Hameln implements Plugin.PluginBase {
     }
 
     // LNReader has no dedicated original-work field, so append the
-    // 原作 notation to the title as 【原作名】. The 原作 name links to
+    // 原作 notation to the title as 【原作名】タイトル. The 原作 name links to
     // sssearch with genre_original=<id>; fall back to the entry box
     // text between 原作： and タグ：.
     let gensaku = $('a[href*="genre_original="]').first().text().trim();
@@ -176,7 +176,7 @@ class Hameln implements Plugin.PluginBase {
       if (m) gensaku = m[1].trim();
     }
     if (gensaku && !name.includes(gensaku)) {
-      name = name + '【' + gensaku + '】';
+      name = '【' + gensaku + '】' + name;
     }
 
     const chapters: Plugin.ChapterItem[] = [];
