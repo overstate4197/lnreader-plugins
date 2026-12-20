@@ -16,7 +16,7 @@ class Hameln implements Plugin.PluginBase {
   name = 'Hameln';
   icon = 'src/jp/hameln/logo.png';
   site = 'https://syosetu.org/';
-  version = '1.3.4';
+  version = '1.3.5';
 
   private async fetchPage(url: string): Promise<string> {
     const res = await fetchViaWebview(url, { timeoutMs: 30000 });
@@ -105,6 +105,26 @@ class Hameln implements Plugin.PluginBase {
       const title = withGensaku(titleEl.text().trim(), gensakuFor(el));
       push(title, href);
     });
+
+    // Mobile layout: the app WebView receives the smartphone HTML,
+    // where each entry is a .search_box with the title in h3 a and
+    // the 原作 link in a following paragraph.
+    if (!novels.length) {
+      $('.search_box').each((_, el) => {
+        const titleEl = $(el).find('h3 a[href*="/novel/"]').first();
+        const href = titleEl.attr('href');
+        if (!href) return;
+        const name = titleEl
+          .clone()
+          .find('.search_novel_order')
+          .remove()
+          .end()
+          .text()
+          .trim()
+          .replace(/^\d+位\s*/, '');
+        push(withGensaku(name, gensakuIn($(el))), href);
+      });
+    }
 
     // Mobile layout fallback.
     if (!novels.length) {
