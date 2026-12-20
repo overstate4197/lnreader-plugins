@@ -16,7 +16,7 @@ class Hameln implements Plugin.PluginBase {
   name = 'Hameln';
   icon = 'src/jp/hameln/logo.png';
   site = 'https://syosetu.org/';
-  version = '1.3.0';
+  version = '1.3.1';
 
   private async fetchPage(url: string): Promise<string> {
     const res = await fetchViaWebview(url, { timeoutMs: 30000 });
@@ -53,7 +53,17 @@ class Hameln implements Plugin.PluginBase {
     $('.section3.search-result').each((_, el) => {
       const titleEl = $(el).find('a.blo_title_link').first();
       const href = titleEl.attr('href');
-      if (href) push(titleEl.text().trim(), href);
+      if (!href) return;
+      let title = titleEl.text().trim();
+      const gensaku = $(el)
+        .find('a[href*="genre_original="]')
+        .first()
+        .text()
+        .trim();
+      if (gensaku && !title.includes(gensaku)) {
+        title = title + '【' + gensaku + '】';
+      }
+      push(title, href);
     });
 
     // Mobile layout fallback.
@@ -102,7 +112,7 @@ class Hameln implements Plugin.PluginBase {
     const body = await this.fetchPage(this.site + cleanPath);
     const $ = parseHTML(body);
 
-    const name =
+    let name =
       $('span[itemprop="name"]').first().text().trim() ||
       $('h1 a').first().text().trim() ||
       $('h1').first().text().trim() ||
@@ -134,6 +144,19 @@ class Hameln implements Plugin.PluginBase {
     }
     if (!summary) {
       summary = $('.ss .intro, #maind .ss div').first().text().trim();
+    }
+
+    // LNReader has no dedicated original-work field, so append the
+    // 原作 notation to the title as 【原作名】. The 原作 name links to
+    // sssearch with genre_original=<id>; fall back to the entry box
+    // text between 原作： and タグ：.
+    let gensaku = $('a[href*="genre_original="]').first().text().trim();
+    if (!gensaku) {
+      const m = entryBox.text().match(/原作：([\s\S]*?)タグ：/);
+      if (m) gensaku = m[1].trim();
+    }
+    if (gensaku && !name.includes(gensaku)) {
+      name = name + '【' + gensaku + '】';
     }
 
     const chapters: Plugin.ChapterItem[] = [];
