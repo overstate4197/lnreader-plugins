@@ -1,234 +1,256 @@
-import { load as loadCheerio } from 'cheerio';
-import { fetchText, fetchViaWebview } from '@libs/fetch';
+import { load as parseHTML } from 'cheerio';
+import { fetchViaWebview } from '@libs/fetch';
 import { Plugin } from '@/types/plugin';
-import { defaultCover } from '@libs/defaultCover';
 import { FilterTypes, Filters } from '@libs/filterInputs';
 import { NovelStatus } from '@libs/novelStatus';
 
-// syosetu.org sits behind Cloudflare. Plain plugin fetches get the
-// "Just a moment" challenge page (or a 403), which parses as an empty
-// result list. Real pages never contain the challenge markers below.
-const isChallengePage = (html: string): boolean =>
-  html.includes('challenges.cloudflare.com') ||
-  html.includes('Just a moment') ||
-  html.includes('/cdn-cgi/challenge-platform');
+const COVER = 'https://syosetu.org/favicon.ico';
 
-const CHALLENGE_GUIDANCE =
-  'Cloudflareの確認画面で止まっています。先にLNReaderのWebViewで syosetu.org を開いて確認を通してください。一度通せば、このプラグインでも読めるようになります。';
-
+// syosetu.org sits behind Cloudflare, so pages are fetched through
+// the app WebView, which passes the check like a real browser.
+// (Plain plugin fetches get the challenge page, and the older
+// waitForSelector variant returned nothing on-device; the plain
+// timeout-only call is the one verified working, 2026-12-20.)
 class Hameln implements Plugin.PluginBase {
   id = 'hameln';
   name = 'Hameln';
   icon = 'src/jp/hameln/logo.png';
-  site = 'https://syosetu.org';
-  version = '1.1.0';
+  site = 'https://syosetu.org/';
+  version = '1.2.0';
 
-  // Fetch through the app WebView, which can pass the Cloudflare check
-  // like a real browser. The WebView shares its cookie store with the
-  // app, so once the check passes (here or manually) the clearance
-  // cookie is reused. Falls back to a plain fetch outside the app.
-  private async fetchHamelnHtml(
-    url: string,
-    waitForSelector?: string,
-  ): Promise<string> {
-    let challengeHtml = '';
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const res = await fetchViaWebview(url, {
-          waitForSelector,
-          timeoutMs: 30000,
-        });
-        if (res && res.html) {
-          if (!isChallengePage(res.html)) return res.html;
-          challengeHtml = res.html;
-        }
-      } catch {
-        // fall through to plain fetch
-      }
-      if (!challengeHtml) break;
+  private async fetchPage(url: string): Promise<string> {
+    const res = await fetchViaWebview(url, { timeoutMs: 30000 });
+    const body = (res && res.html) || '';
+    if (
+      !body ||
+      body.includes('Just a moment...') ||
+      body.includes('cf-browser-verification') ||
+      body.includes('Enable JavaScript and cookies to continue')
+    ) {
+      throw new Error(
+        'Cloudflareの確認画面で止まっています。右上の地球アイコン（WebView）から syosetu.org を一度開いて確認を通したあと、再読み込みしてください。',
+      );
     }
-    const body = await fetchText(url);
-    if (body && !isChallengePage(body)) return body;
-    return challengeHtml || body || '';
+    return body;
   }
 
-  private parseCards(
-    loadedCheerio: ReturnType<typeof loadCheerio>,
-  ): Plugin.NovelItem[] {
+  private normalizePath(href: string): string {
+    return href.replace(/^https?:\/\/syosetu\.org\//, '').replace(/^\//, '');
+  }
+
+  private parseNovels(html: string): Plugin.NovelItem[] {
+    const $ = parseHTML(html);
     const novels: Plugin.NovelItem[] = [];
-    loadedCheerio('a[href^="/novel/"]').each((_, el) => {
-      const href = loadedCheerio(el).attr('href') || '';
-      const idMatch = href.match(/^\/novel\/(\d+)\/?$/);
-      if (!idMatch) return;
-      const name = loadedCheerio(el).text().trim();
-      if (!name) return;
-      const path = '/novel/' + idMatch[1] + '/';
-      if (novels.some(n => n.path === path)) return;
-      novels.push({ name, path, cover: defaultCover });
+    const seen = new Set<string>();
+    const push = (name: string, href: string) => {
+      const path = this.normalizePath(href);
+      if (!name || seen.has(path)) return;
+      seen.add(path);
+      novels.push({ name, path, cover: COVER });
+    };
+
+    // PC layout (ranking / search results).
+    $('.section3.search-result').each((_, el) => {
+      const titleEl = $(el).find('a.blo_title_link').first();
+      const href = titleEl.attr('href');
+      if (href) push(titleEl.text().trim(), href);
     });
+
+    // Mobile layout fallback.
+    if (!novels.length) {
+      $('h3 a.search_novel_title, h3 a[href*="/novel/"]').each((_, el) => {
+        const anchor = $(el);
+        const href = anchor.attr('href');
+        if (!href || !/\/novel\/\d+\/?$/.test(href)) return;
+        const name = anchor
+          .clone()
+          .find('.search_novel_order')
+          .remove()
+          .end()
+          .text()
+          .trim();
+        push(name, href);
+      });
+    }
+
     return novels;
   }
 
   async popularNovels(
     pageNo: number,
-    {
-      showLatestNovels,
-      filters,
-    }: Plugin.PopularNovelsOptions<typeof this.filters>,
+    { filters }: Plugin.PopularNovelsOptions<typeof this.filters>,
   ): Promise<Plugin.NovelItem[]> {
-    const page = Math.max(1, pageNo || 1);
-    let url: string;
-    if (showLatestNovels) {
-      url = this.site + '/';
-    } else {
-      url =
-        this.site +
-        '/?mode=' +
-        filters.rank.value +
-        (page > 1 ? '&page=' + page : '');
-    }
-    const body = await this.fetchHamelnHtml(url, 'a[href^="/novel/"]');
-    if (!body) return [];
-    if (isChallengePage(body)) throw new Error(CHALLENGE_GUIDANCE);
-    return this.parseCards(loadCheerio(body));
-  }
-
-  private novelIdFromPath(novelPath: string): string {
-    const match = novelPath.match(/\/novel\/(\d+)/);
-    return match ? match[1] : '';
+    if (pageNo > 1) return [];
+    const mode = filters.ranking.value || 'rank_day';
+    const body = await this.fetchPage(this.site + '?mode=' + mode);
+    return this.parseNovels(body);
   }
 
   async parseNovel(novelPath: string): Promise<Plugin.SourceNovel> {
-    const id = this.novelIdFromPath(novelPath);
-    const path = '/novel/' + id + '/';
-    const novel: Plugin.SourceNovel = {
-      path,
-      name: id,
-      cover: defaultCover,
-      status: NovelStatus.Unknown,
-      chapters: [],
-    };
-    if (!id) return novel;
+    const cleanPath = novelPath.replace(/^\//, '');
+    const body = await this.fetchPage(this.site + cleanPath);
+    const $ = parseHTML(body);
 
-    const [tocBody, detailBody] = await Promise.all([
-      this.fetchHamelnHtml(this.site + path, 'a'),
-      this.fetchHamelnHtml(this.site + '/?mode=ss_detail&nid=' + id, 'tr'),
-    ]);
-    if (tocBody && isChallengePage(tocBody)) {
-      throw new Error(CHALLENGE_GUIDANCE);
+    const name =
+      $('span[itemprop="name"]').first().text().trim() ||
+      $('h1 a').first().text().trim() ||
+      $('h1').first().text().trim() ||
+      cleanPath;
+
+    const author =
+      $('[itemprop="author"]').first().text().trim() ||
+      $('a[href*="/user/"]').first().text().trim() ||
+      undefined;
+
+    const genres: string[] = [];
+    $('[itemprop="genre"] a, [itemprop="keywords"] a, a.alert_color').each(
+      (_, el) => {
+        const t = $(el).text().trim();
+        if (t && !genres.includes(t)) genres.push(t);
+      },
+    );
+
+    let summary = '';
+    const entryBox = $('#entry_box').first();
+    if (entryBox.length) {
+      const cloned = entryBox.clone();
+      cloned.find('[itemprop="genre"], [itemprop="keywords"], a').remove();
+      summary = cloned
+        .text()
+        .replace(/原作：[\s\S]*?タグ：/g, '')
+        .replace(/タグ：/g, '')
+        .trim();
     }
-    if (!tocBody && !detailBody) return novel;
-
-    if (detailBody) {
-      const $ = loadCheerio(detailBody);
-      const field = (label: string): string => {
-        let value = '';
-        $('tr').each((_, el) => {
-          const cells = $(el).find('th, td');
-          if (cells.length >= 2 && $(cells[0]).text().trim().includes(label)) {
-            value = $(cells[1]).text().trim();
-          }
-        });
-        return value;
-      };
-      novel.name = field('タイトル') || novel.name;
-      novel.author = field('作者') || undefined;
-      novel.summary = field('あらすじ') || undefined;
-      const tags = field('タグ');
-      const origin = field('原作');
-      const genres = [origin, tags].filter(g => g).join(',');
-      if (genres) novel.genres = genres;
-      const statusText = field('話数') + field('完結');
-      if (/完結/.test(statusText)) novel.status = NovelStatus.Completed;
-      else if (/連載|連載中/.test(statusText))
-        novel.status = NovelStatus.Ongoing;
+    if (!summary) {
+      summary = $('.ss .intro, #maind .ss div').first().text().trim();
     }
 
-    if (tocBody) {
-      const $ = loadCheerio(tocBody);
-      if (!novel.name || novel.name === id) {
-        const title = $('title')
-          .text()
-          .trim()
-          .split(/[-|｜]/)[0]
-          .trim();
-        if (title) novel.name = title;
+    const chapters: Plugin.ChapterItem[] = [];
+    const seenChapters = new Set<string>();
+    const baseNovelUrl = cleanPath.endsWith('/') ? cleanPath : cleanPath + '/';
+    const pushChapter = (
+      chName: string,
+      href: string,
+      releaseTime?: string,
+    ) => {
+      let chPath = href;
+      if (chPath.startsWith('./')) {
+        chPath = baseNovelUrl + chPath.slice(2);
+      } else {
+        chPath = this.normalizePath(chPath);
       }
-      const chapters: Plugin.ChapterItem[] = [];
-      const linkRe = new RegExp('^/novel/' + id + '/\\d+\\.html$');
-      $('a').each((idx, el) => {
-        const href = $(el).attr('href') || '';
-        if (!linkRe.test(href)) return;
-        if (chapters.some(c => c.path === href)) return;
-        chapters.push({
-          name: $(el).text().trim() || 'Chapter ' + (chapters.length + 1),
-          path: href,
-          chapterNumber: chapters.length + 1,
-        });
-        void idx;
+      if (!chPath || seenChapters.has(chPath)) return;
+      seenChapters.add(chPath);
+      chapters.push({
+        name: chName || '第' + (chapters.length + 1) + '話',
+        path: chPath,
+        releaseTime,
+        chapterNumber: chapters.length + 1,
       });
-      // Single-chapter works render the body on the novel page itself.
-      if (!chapters.length && $('#honbun').length) {
-        chapters.push({ name: novel.name, path, chapterNumber: 1 });
+    };
+
+    $('li.episode-list__item a[href]').each((_, el) => {
+      const anchor = $(el);
+      const href = anchor.attr('href');
+      if (!href) return;
+      const chName =
+        anchor.find('span[id^="sio"]').first().text().trim() ||
+        anchor.clone().find('.date, time').remove().end().text().trim();
+      const releaseTime =
+        anchor.find('time').first().text().trim() ||
+        anchor.find('.date').first().text().trim() ||
+        undefined;
+      pushChapter(chName, href, releaseTime);
+    });
+
+    // Fallback: plain chapter links (/novel/<id>/<n>.html).
+    if (!chapters.length) {
+      const idMatch = cleanPath.match(/novel\/(\d+)/);
+      if (idMatch) {
+        const linkRe = new RegExp('novel/' + idMatch[1] + '/\\d+\\.html$');
+        $('a[href]').each((_, el) => {
+          const href = $(el).attr('href') || '';
+          if (!linkRe.test(href)) return;
+          pushChapter($(el).text().trim(), href);
+        });
       }
-      novel.chapters = chapters;
     }
 
-    return novel;
+    // Single-chapter works render the body on the novel page itself.
+    if (!chapters.length) {
+      chapters.push({ name, path: cleanPath, chapterNumber: 1 });
+    }
+
+    return {
+      path: cleanPath,
+      name,
+      cover: COVER,
+      author,
+      summary: summary || undefined,
+      genres: genres.length ? genres.join(', ') : undefined,
+      status: NovelStatus.Unknown,
+      chapters,
+    };
   }
 
   async parseChapter(chapterPath: string): Promise<string> {
-    const body = await this.fetchHamelnHtml(
-      this.site + chapterPath,
-      '#honbun',
-    );
-    if (!body) return '';
-    if (isChallengePage(body)) {
-      return '<p>' + CHALLENGE_GUIDANCE + '</p>';
-    }
-    const $ = loadCheerio(body);
-    const title = $('title')
-      .text()
-      .trim()
-      .split(/[-|｜]/)[0]
-      .trim();
+    const cleanPath = chapterPath.replace(/^\//, '');
+    const body = await this.fetchPage(this.site + cleanPath);
+    const $ = parseHTML(body);
+
+    const parts: string[] = [];
+    const maegaki = $('#maegaki');
     const honbun = $('#honbun');
-    if (!honbun.length) return '';
-    honbun.find('script').remove();
-    return (title ? '<h1>' + title + '</h1>' : '') + (honbun.html() || '');
+    const atogaki = $('#atogaki');
+    [maegaki, honbun, atogaki].forEach(el => el.find('script').remove());
+
+    if (maegaki.html() && maegaki.html()?.trim()) {
+      parts.push('<div class="maegaki">' + maegaki.html() + '</div><hr>');
+    }
+    if (honbun.html() && honbun.html()?.trim()) {
+      parts.push('<div class="honbun">' + honbun.html() + '</div>');
+    }
+    if (atogaki.html() && atogaki.html()?.trim()) {
+      parts.push('<hr><div class="atogaki">' + atogaki.html() + '</div>');
+    }
+
+    return parts.join('\n') || body;
   }
 
   async searchNovels(
     searchTerm: string,
     pageNo: number,
   ): Promise<Plugin.NovelItem[]> {
-    const page = Math.max(1, pageNo || 1);
     const url =
       this.site +
-      '/search?mode=search&word=' +
+      'search/?mode=search&word=' +
       encodeURIComponent(searchTerm) +
-      (page > 1 ? '&page=' + page : '');
-    const body = await this.fetchHamelnHtml(url, 'a[href^="/novel/"]');
-    if (!body) return [];
-    if (isChallengePage(body)) throw new Error(CHALLENGE_GUIDANCE);
-    return this.parseCards(loadCheerio(body));
+      '&page=' +
+      Math.max(1, pageNo || 1);
+    const body = await this.fetchPage(url);
+    return this.parseNovels(body);
   }
 
   resolveUrl(path: string): string {
     if (/^https?:\/\//i.test(path)) return path;
-    return this.site + path;
+    return this.site + path.replace(/^\//, '');
   }
 
   filters = {
-    rank: {
+    ranking: {
       type: FilterTypes.Picker,
-      label: 'Ranking',
-      value: 'rank_total',
+      label: 'ランキング',
+      value: 'rank_day',
       options: [
-        { label: '総合 (累計)', value: 'rank_total' },
-        { label: '日間', value: 'rank_day' },
-        { label: '週間', value: 'rank_week' },
-        { label: '月間', value: 'rank_month' },
+        { label: '総合 日間', value: 'rank_day' },
+        { label: '総合 週間', value: 'rank_week' },
+        { label: '総合 月間', value: 'rank_month' },
+        { label: '総合 四半期', value: 'rank_quarter' },
+        { label: '総合 年間', value: 'rank_year' },
+        { label: '総合 累計', value: 'rank_all' },
+        { label: '二次創作 日間', value: 'rank_ss_day' },
+        { label: 'オリジナル 日間', value: 'rank_ori_day' },
+        { label: '短編 日間', value: 'rank_short_day' },
       ],
     },
   } satisfies Filters;
