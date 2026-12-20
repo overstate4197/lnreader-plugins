@@ -15,7 +15,7 @@ class HamelnR18 implements Plugin.PluginBase {
   name = 'Hameln R18';
   icon = 'src/jp/hamelnr18/logo.png';
   site = 'https://h.syosetu.org/';
-  version = '1.1.3';
+  version = '1.1.4';
 
   private isChallenge(body: string): boolean {
     return (
@@ -69,40 +69,60 @@ class HamelnR18 implements Plugin.PluginBase {
       novels.push({ name, path, cover: COVER });
     };
 
-    // PC layout (ranking / search results).
-    $('.section3.search-result').each((_, el) => {
-      const titleEl = $(el).find('a.blo_title_link').first();
-      const href = titleEl.attr('href');
-      if (!href) return;
-      let title = titleEl.text().trim();
-      // Ranking/search cards link the original work as
-      // search/?gensaku=原作：<name> (originals use 原作：オリジナル).
-      let gensaku = '';
-      $(el)
-        .find('a[href*="gensaku="]')
-        .each((_, a) => {
-          const href = $(a).attr('href') || '';
-          let decoded = href;
-          try {
-            decoded = decodeURIComponent(href);
-          } catch (e) {
-            // keep raw href
-          }
-          if (decoded.includes('原作：')) {
-            const t = $(a).text().trim();
-            if (t && t !== 'オリジナル') gensaku = t;
-          }
-        });
-      if (!gensaku) {
-        gensaku = $(el)
+    // Ranking/search cards link the original work as
+    // search/?gensaku=原作：<name> (originals use 原作：オリジナル).
+    // The link may sit outside the title block, so walk up ancestors
+    // until one contains another title link.
+    const gensakuIn = (scope: ReturnType<typeof $>): string => {
+      let found = '';
+      scope.find('a[href*="gensaku="]').each((_, a) => {
+        const href = $(a).attr('href') || '';
+        let decoded = href;
+        try {
+          decoded = decodeURIComponent(href);
+        } catch (e) {
+          // keep raw href; encoded 原作： is checked below
+        }
+        if (
+          decoded.includes('原作：') ||
+          href.includes('%E5%8E%9F%E4%BD%9C%EF%BC%9A')
+        ) {
+          const t = $(a).text().trim();
+          if (t && t !== 'オリジナル') found = t;
+        }
+      });
+      if (!found) {
+        found = scope
           .find('a[href*="genre_original="]')
           .first()
           .text()
           .trim();
       }
-      if (gensaku && !title.includes(gensaku)) {
-        title = '【' + gensaku + '】' + title;
+      return found;
+    };
+    const gensakuFor = (el: unknown): string => {
+      let gensaku = gensakuIn($(el as never));
+      if (gensaku) return gensaku;
+      const parents = $(el as never).parents();
+      for (let i = 0; i < parents.length; i++) {
+        const anc = parents.eq(i);
+        if (anc.find('a.blo_title_link').length > 1) break;
+        gensaku = gensakuIn(anc);
+        if (gensaku) break;
       }
+      return gensaku;
+    };
+    const withGensaku = (title: string, gensaku: string): string =>
+      gensaku && !title.includes(gensaku)
+        ? '【' + gensaku + '】' + title
+        : title;
+
+    // PC layout (ranking / search results).
+    $('.section3.search-result').each((_, el) => {
+      const titleEl = $(el).find('a.blo_title_link').first();
+      const href = titleEl.attr('href');
+      if (!href) return;
+      const title = withGensaku(titleEl.text().trim(), gensakuFor(el));
       push(title, href);
     });
 
@@ -119,7 +139,7 @@ class HamelnR18 implements Plugin.PluginBase {
           .end()
           .text()
           .trim();
-        push(name, href);
+        push(withGensaku(name, gensakuFor(el)), href);
       });
     }
 
