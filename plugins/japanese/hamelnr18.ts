@@ -15,7 +15,7 @@ class HamelnR18 implements Plugin.PluginBase {
   name = 'Hameln R18';
   icon = 'src/jp/hamelnr18/logo.png';
   site = 'https://h.syosetu.org/';
-  version = '1.0.0';
+  version = '1.1.0';
 
   private isChallenge(body: string): boolean {
     return (
@@ -100,6 +100,18 @@ class HamelnR18 implements Plugin.PluginBase {
     pageNo: number,
     { filters }: Plugin.PopularNovelsOptions<typeof this.filters>,
   ): Promise<Plugin.NovelItem[]> {
+    const tag = (filters.tag.value || '').trim();
+    if (tag) {
+      const body = await this.fetchPage(
+        this.site +
+          'search/?tag=' +
+          encodeURIComponent(tag) +
+          '&page=' +
+          Math.max(1, pageNo || 1) +
+          '&cookie_set=r18',
+      );
+      return this.parseNovels(body);
+    }
     if (pageNo > 1) return [];
     const mode = filters.ranking.value || 'rank_r18_day';
     const body = await this.fetchPage(
@@ -264,16 +276,29 @@ class HamelnR18 implements Plugin.PluginBase {
       label: 'R18ランキング',
       value: 'rank_r18_day',
       options: [
-        { label: 'R18総合 日間', value: 'rank_r18_day' },
-        { label: 'R18総合 週間', value: 'rank_r18_week' },
-        { label: 'R18総合 月間', value: 'rank_r18_month' },
-        { label: 'R18総合 四半期', value: 'rank_r18_3month' },
-        { label: 'R18総合 年間', value: 'rank_r18_year' },
-        { label: 'R18総合 累計', value: 'rank_r18_total' },
+        { label: 'R18 日間', value: 'rank_r18_day' },
+        { label: 'R18 週間', value: 'rank_r18_week' },
+        { label: 'R18 月間', value: 'rank_r18_month' },
+        { label: 'R18 四半期', value: 'rank_r18_quarter' },
+        { label: 'R18 年間', value: 'rank_r18_year' },
+        { label: 'R18 累計', value: 'rank_r18_total' },
+        { label: 'R18 日間加点', value: 'rank_r18_add_day' },
+        { label: 'R18 新作日間', value: 'rank_r18_new_day' },
+        { label: 'R18 ルーキー日間', value: 'rank_r18_rookie_day' },
+        { label: 'R18 完結累計', value: 'rank_r18_end' },
+        { label: 'R18 相対評価', value: 'rank_r18_relative' },
+        { label: 'R18 完結相対評価', value: 'rank_r18_end_relative' },
+        { label: 'R18 WSI', value: 'rank_r18_wsi' },
         { label: 'R18二次 日間', value: 'rank_r18_2_day' },
-        { label: 'R18オリ 日間', value: 'rank_r18_ori_day' },
-        { label: 'R18新作 日間', value: 'rank_r18_new' },
+        { label: 'R18オリ 日間', value: 'rank_r18_1_day' },
+        { label: 'R18 お気に率', value: 'rank_r18_fav_rate' },
+        { label: 'R18 日間加点透明', value: 'rank_r18_transparent_day' },
       ],
+    },
+    tag: {
+      type: FilterTypes.TextInput,
+      label: 'タグ（入力するとタグ検索）',
+      value: '',
     },
   } satisfies Filters;
 }
