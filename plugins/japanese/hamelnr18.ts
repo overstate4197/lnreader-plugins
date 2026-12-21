@@ -15,7 +15,7 @@ class HamelnR18 implements Plugin.PluginBase {
   name = 'Hameln R18';
   icon = 'src/jp/hamelnr18/logo.png';
   site = 'https://h.syosetu.org/';
-  version = '1.1.6';
+  version = '1.1.7';
 
   private isChallenge(body: string): boolean {
     return (
@@ -50,6 +50,21 @@ class HamelnR18 implements Plugin.PluginBase {
       }
     }
     return body;
+  }
+
+  // Tag/search results can include general works whose pages live on
+  // syosetu.org; the R18 host redirects those cross-host, which the
+  // WebView fetch returns as empty. Fall back to the general host.
+  private async fetchPath(path: string): Promise<string> {
+    try {
+      return await this.fetchPage(this.site + path);
+    } catch (e) {
+      try {
+        return await this.fetchPage('https://syosetu.org/' + path);
+      } catch (e2) {
+        throw e;
+      }
+    }
   }
 
   private normalizePath(href: string): string {
@@ -174,7 +189,7 @@ class HamelnR18 implements Plugin.PluginBase {
     if (tag) {
       const body = await this.fetchPage(
         this.site +
-          'search/?tag=' +
+          'search/?mode=search_r18&tag=' +
           encodeURIComponent(tag) +
           '&page=' +
           Math.max(1, pageNo || 1) +
@@ -192,7 +207,7 @@ class HamelnR18 implements Plugin.PluginBase {
 
   async parseNovel(novelPath: string): Promise<Plugin.SourceNovel> {
     const cleanPath = novelPath.replace(/^\//, '');
-    const body = await this.fetchPage(this.site + cleanPath);
+    const body = await this.fetchPath(cleanPath);
     const $ = parseHTML(body);
 
     let name =
@@ -312,7 +327,7 @@ class HamelnR18 implements Plugin.PluginBase {
 
   async parseChapter(chapterPath: string): Promise<string> {
     const cleanPath = chapterPath.replace(/^\//, '');
-    const body = await this.fetchPage(this.site + cleanPath);
+    const body = await this.fetchPath(cleanPath);
     const $ = parseHTML(body);
 
     const parts: string[] = [];
